@@ -41,12 +41,57 @@ class PremiumManager:
             raise VDeckError("PREMIUM_NOT_FOUND", "Subscription was not found")
         return value
 
-    @staticmethod
-    def _public(value: dict[str, Any]) -> dict[str, Any]:
-        return {key: value.get(key) for key in ("id", "locations", "country", "connection_id")}
+    def _public(self, value: dict[str, Any]) -> dict[str, Any]:
+        result = {
+            key: value.get(key) for key in ("id", "locations", "country", "connection_id", "expires_at", "favorites")
+        }
+        latencies = dict(value.get("latencies", {}))
+        if value.get("connection_id"):
+            try:
+                profile = self.store.get(value["connection_id"])
+            except VDeckError:
+                # Older versions could leave a reference after profile deletion.
+                result.update(country=None, connection_id=None, expires_at=None)
+            else:
+                if (
+                    profile.premium_id == value["id"]
+                    and profile.premium_country
+                    and profile.last_ping_at
+                    and profile.last_ping_ms is not None
+                ):
+                    latencies[profile.premium_country] = {"ms": profile.last_ping_ms, "at": profile.last_ping_at}
+        result["latencies"] = latencies
+        return result
 
     def subscriptions(self) -> list[dict[str, Any]]:
         return [self._public(self._load(path.stem)) for path in sorted(self.root.glob("*.json"))]
+
+    def detach(self, metadata: ConnectionMetadata) -> None:
+        if not metadata.premium_id or not self._path(metadata.premium_id).exists():
+            return
+        value = self._load(metadata.premium_id)
+        if value.get("connection_id") not in (None, metadata.id):
+            return
+        value.update(connection_id=None, country=None)
+        for field in ("vpn", "expires_at", "latencies"):
+            value.pop(field, None)
+        atomic_write_json(self._path(metadata.premium_id), value)
+
+    def forget(self, subscription_id: str) -> None:
+        self._path(subscription_id).unlink(missing_ok=True)
+
+    def favorite(self, subscription_id: str, country: str, enabled: bool) -> dict[str, Any]:
+        value = self._load(subscription_id)
+        if country not in {item["code"] for item in value.get("locations", [])}:
+            raise VDeckError("PREMIUM_LOCATION_INVALID", "Select an available location")
+        countries = set(value.get("favorites", []))
+        if enabled:
+            countries.add(country)
+        else:
+            countries.discard(country)
+        value["favorites"] = sorted(countries)
+        atomic_write_json(self._path(subscription_id), value)
+        return self._public(value)
 
     def _log_attempts(self, operation: str, response: dict[str, Any]) -> None:
         attempts = response.get("attempts")
@@ -248,6 +293,10 @@ class PremiumManager:
                 "endpoints": parsed.endpoints,
             },
         )
+        metadata = self.store.get(metadata.id)
+        if metadata.premium_country != value["country"]:
+            metadata.last_ping_ms = None
+            metadata.last_ping_at = None
         metadata.premium_id = value["id"]
         metadata.premium_country = value["country"]
         metadata.updated_at = utc_now()
@@ -266,10 +315,15 @@ class PremiumManager:
                 metadata = self.store.import_connection(Protocol.AMNEZIAWG, source, "Amnezia Premium")
             metadata.premium_id = subscription_id
             self.store.update_metadata(metadata)
+        if metadata.premium_country and metadata.last_ping_at and metadata.last_ping_ms is not None:
+            value.setdefault("latencies", {})[metadata.premium_country] = {
+                "ms": metadata.last_ping_ms,
+                "at": metadata.last_ping_at,
+            }
         value["connection_id"] = metadata.id
         atomic_write_json(self._path(subscription_id), value)
         self._materialize(value, metadata)
-        return metadata
+        return self.store.get(metadata.id)
 
     async def prepare(self, metadata: ConnectionMetadata, *, recovery: bool = False) -> None:
         if not metadata.premium_id:

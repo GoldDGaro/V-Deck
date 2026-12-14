@@ -1,6 +1,6 @@
 {
   "name": "v-deck",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Decky VPN manager / Менеджер VPN: AmneziaWG, WireGuard, OpenVPN, Xray Reality, Amnezia Premium. Public preview.",
   "type": "module",
   "private": true,

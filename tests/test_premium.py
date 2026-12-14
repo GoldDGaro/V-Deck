@@ -64,6 +64,45 @@ class PremiumTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(selected["success"], selected)
         return subscription, selected["connection"]["id"]
 
+    async def test_profile_only_delete_detaches_config_and_preserves_key(self):
+        subscription, connection = await self.selected()
+        self.assertTrue((await self.service.delete_connection(connection))["success"])
+        record = self.premium._load(subscription)
+        self.assertNotIn("vpn", record)
+        self.assertNotIn("expires_at", record)
+        self.assertIsNone(record["connection_id"])
+        self.assertIsNone(record["country"])
+        self.assertIn("api_key", record)
+        self.assertEqual(self.service.store.list(), [])
+        self.assertTrue((await self.service.premium_select(subscription, "NL"))["success"])
+
+    async def test_forget_subscription_is_local_and_requires_disconnect(self):
+        subscription, connection = await self.selected()
+        await self.service.connect(connection)
+        result = await self.service.premium_forget(subscription)
+        self.assertEqual(result["code"], "PREMIUM_DISCONNECT_REQUIRED")
+        await self.service.disconnect()
+        self.api.reset_mock()
+        self.assertTrue((await self.service.premium_forget(subscription))["success"])
+        self.assertEqual(self.service.store.list(), [])
+        self.assertEqual(self.premium.subscriptions(), [])
+        self.assertIsNone(self.service.store.load_state().last_active_connection_id)
+        self.api.assert_not_called()
+
+    async def test_country_change_archives_latency_and_favorites_are_local(self):
+        subscription, connection = await self.selected()
+        profile = self.service.store.get(connection)
+        profile.last_ping_ms = 31
+        profile.last_ping_at = "2026-10-01T10:30:00+00:00"
+        self.service.store.update_metadata(profile)
+        self.api.reset_mock()
+        response = await self.service.premium_favorite(subscription, "NL", True)
+        self.assertEqual(response["subscription"]["favorites"], ["NL"])
+        self.api.assert_not_called()
+        self.assertTrue((await self.service.premium_select(subscription, "NL"))["success"])
+        self.assertEqual(self.premium.subscriptions()[0]["latencies"]["DE"]["ms"], 31)
+        self.assertIsNone(self.service.store.get(connection).last_ping_ms)
+
     async def test_subscription_locations_connect_disconnect(self):
         subscription, connection = await self.selected()
         for _ in range(2):

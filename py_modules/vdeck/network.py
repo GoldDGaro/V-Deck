@@ -292,7 +292,7 @@ class NetworkInspector:
                 return False
             # Presence alone is not sufficient: policy routing / a lower metric
             # route could send actual traffic elsewhere.
-            target = str(next(network.hosts(), network.network_address))
+            target = str(next(iter(network.hosts()), network.network_address))
             if network.prefixlen == 0:
                 target = "1.1.1.1" if network.version == 4 else "2606:4700:4700::1111"
             _, device = await self.route_to(target)

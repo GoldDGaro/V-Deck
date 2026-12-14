@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import re
 from contextlib import suppress
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from .backends.registry import BackendRegistry
@@ -32,8 +34,10 @@ class VPNManager:
         self.errors = errors
         self.recovery_delays = recovery_delays
         self.lock = asyncio.Lock()
+        self.latency_requested = asyncio.Event()
         self._recovery_task: asyncio.Task[None] | None = None
         self.network_revision = 0
+        self._checking_network_revision: int | None = None
         self.premium: PremiumManager | None = None
 
     async def initialize(self) -> None:
@@ -106,12 +110,16 @@ class VPNManager:
             )
             self._recovery_task = asyncio.create_task(self._recover(state.last_active_connection_id))
 
+    async def cancel_recovery(self) -> bool:
+        task = self._recovery_task
+        if task is None or task.done():
+            return False
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return True
+
     async def start(self, connection_id: str, *, user_initiated: bool = True) -> dict[str, Any]:
-        cancelled_recovery = False
-        if self._recovery_task and not self._recovery_task.done() and user_initiated:
-            self._recovery_task.cancel()
-            await asyncio.gather(self._recovery_task, return_exceptions=True)
-            cancelled_recovery = True
+        cancelled_recovery = user_initiated and await self.cancel_recovery()
         async with self.lock:
             self.network_revision += 1
             metadata = self.store.get(connection_id)
@@ -184,10 +192,13 @@ class VPNManager:
                 runtime.established_once = True
                 runtime.error_code = None
                 runtime.error_message = None
+                metadata = self.store.get(connection_id)
                 metadata.last_used_at = runtime.started_at
                 metadata.updated_at = runtime.started_at
                 self.store.update_metadata(metadata)
                 self.store.save_runtime(runtime)
+                self.latency_requested.set()
+                self.store.event(connection_id, "connected")
                 if self.store.logger:
                     self.store.logger.info("CONNECTED protocol=%s connection=%s", metadata.protocol, connection_id)
                 return ok(connection=metadata.to_dict(), runtime=runtime.to_dict(), status=status)
@@ -216,6 +227,7 @@ class VPNManager:
                     exc.message if isinstance(exc, VDeckError) else "Unable to start the VPN connection"
                 )
                 self.store.save_runtime(runtime)
+                self.store.event(connection_id, "failed", runtime.error_code)
                 state.active_connection_id = None
                 state.desired_state = DesiredState.OFF.value
                 self.store.save_state(state)
@@ -223,13 +235,18 @@ class VPNManager:
                     raise
                 raise VDeckError("START_FAILED", "Unable to start the VPN connection") from exc
 
-    async def stop(self, *, manual: bool = True) -> dict[str, Any]:
-        self.network_revision += 1
-        if self._recovery_task and not self._recovery_task.done():
-            self._recovery_task.cancel()
+    async def stop(self, *, manual: bool = True, pending_cleanup_only: bool = False) -> dict[str, Any]:
+        if not pending_cleanup_only:
+            self.network_revision += 1
+            if self._recovery_task and not self._recovery_task.done():
+                self._recovery_task.cancel()
         async with self.lock:
             state = self.store.load_state()
             runtime = self.store.load_runtime()
+            if pending_cleanup_only:
+                if not self._cleanup_items(runtime, state):
+                    return ok(runtime=runtime.to_dict())
+                self.network_revision += 1
             metadata = None
             if runtime.connection_id:
                 with suppress(VDeckError):
@@ -270,9 +287,11 @@ class VPNManager:
             runtime.error_code = "CLEANUP_PENDING"
             runtime.error_message = "Owned VPN resources could not all be removed; retry Disconnect"
             self.store.save_runtime(runtime)
+            self.store.event(runtime.connection_id, "cleanup_failed", runtime.error_code)
             raise VDeckError("CLEANUP_PENDING", runtime.error_message) from failure
         else:
             self.store.save_runtime(RuntimeState())
+            self.store.event(runtime.connection_id, "disconnected")
 
     async def _cleanup_orphaned_runtime(self, runtime: RuntimeState) -> None:
         """Remove only resources carrying V-Deck ownership markers."""
@@ -312,14 +331,21 @@ class VPNManager:
             runtime = self.store.load_runtime()
             if runtime.connection_id == connection_id or state.active_connection_id == connection_id:
                 await self._stop_locked(self.store.get(connection_id), runtime, state, manual=True)
-            self.store.delete(connection_id)
-            state = self.store.load_state()
-            if state.last_active_connection_id == connection_id:
-                state.last_active_connection_id = None
-                self.store.save_state(state)
+            self.delete_stored(connection_id)
         return ok()
 
+    def delete_stored(self, connection_id: str) -> None:
+        # Called under the operation lock after disconnect.
+        if self.premium:
+            self.premium.detach(self.store.get(connection_id))
+        self.store.delete(connection_id)
+        state = self.store.load_state()
+        if state.last_active_connection_id == connection_id:
+            state.last_active_connection_id = None
+            self.store.save_state(state)
+
     async def health_check(self) -> None:
+        revision = self.network_revision
         runtime = self.store.load_runtime()
         state = self.store.load_state()
         if runtime.state != ConnectionState.CONNECTED.value or state.desired_state != DesiredState.ON.value:
@@ -333,31 +359,56 @@ class VPNManager:
         healthy = bool(status.get("healthy", status.get("connected")))
         current = self.store.load_runtime()
         if (
-            current.state != ConnectionState.CONNECTED.value
+            revision != self.network_revision
+            or current.state != ConnectionState.CONNECTED.value
             or current.connection_id != runtime.connection_id
             or current.started_at != runtime.started_at
             or self.store.load_state().desired_state != DesiredState.ON.value
         ):
             return  # a slow probe belongs to the session before OFF/switch/reconnect
+        if healthy and self._checking_network_revision == revision:
+            self.latency_requested.set()
         if not healthy and (not self._recovery_task or self._recovery_task.done()):
+            self.store.event(runtime.connection_id, "lost")
             self._recovery_task = asyncio.create_task(self._recover(runtime.connection_id or ""))
 
     async def network_event(self) -> None:
         self.network_revision += 1
+        self.store.invalidate_ping()
         state = self.store.load_state()
         runtime = self.store.load_runtime()
         if runtime.state == ConnectionState.CONNECTED.value:
-            await self.health_check()
+            self.store.event(runtime.connection_id, "network")
+            revision = self.network_revision
+            self._checking_network_revision = revision
+            try:
+                await self.health_check()
+            finally:
+                if self._checking_network_revision == revision:
+                    self._checking_network_revision = None
             return
+        if runtime.connection_id and (runtime.established_once or state.auto_connect):
+            self._retry_exhausted(runtime.connection_id, state, runtime)
+
+    async def retry_recovery(self, connection_id: str) -> dict[str, Any]:
+        # A delayed click may arrive after OFF, a profile switch or automatic recovery.
+        self._retry_exhausted(connection_id, self.store.load_state(), self.store.load_runtime())
+        return ok()
+
+    def _retry_exhausted(self, connection_id: str, state: PersistentState, runtime: RuntimeState) -> None:
         if (
             state.desired_state == DesiredState.ON.value
-            and runtime.connection_id
-            and (runtime.established_once or state.auto_connect)
+            and runtime.connection_id == connection_id
             and runtime.state == ConnectionState.ERROR.value
             and runtime.error_code == "RECOVERY_EXHAUSTED"
             and (not self._recovery_task or self._recovery_task.done())
         ):
-            self._recovery_task = asyncio.create_task(self._recover(runtime.connection_id))
+            runtime.state = ConnectionState.RECOVERING.value
+            runtime.recovery_attempt = 0
+            runtime.error_code = None
+            runtime.error_message = None
+            self.store.save_runtime(runtime)
+            self._recovery_task = asyncio.create_task(self._recover(connection_id))
 
     async def _recover(self, connection_id: str) -> None:
         for attempt, delay in enumerate(self.recovery_delays, 1):
@@ -396,12 +447,15 @@ class VPNManager:
                     runtime.started_at = utc_now()
                     runtime.established_once = True
                     runtime.recovery_attempt = 0
+                    runtime.recovery_error_code = None
                     runtime.error_code = None
                     runtime.error_message = None
                     state.active_connection_id = connection_id
                     state.last_active_connection_id = connection_id
                     self.store.save_state(state)
                     self.store.save_runtime(runtime)
+                    self.latency_requested.set()
+                    self.store.event(connection_id, "recovered")
                     if self.store.logger:
                         self.store.logger.info(
                             "CONNECTED after recovery protocol=%s connection=%s", metadata.protocol, connection_id
@@ -424,22 +478,17 @@ class VPNManager:
                         self._record_error(connection_id, metadata.protocol, "recovery_cleanup", cleanup_error)
                     runtime.state = ConnectionState.RECOVERING.value
                     runtime.error_code = exc.code if isinstance(exc, VDeckError) else "RECOVERY_FAILED"
+                    runtime.recovery_error_code = runtime.error_code
                     runtime.error_message = exc.message if isinstance(exc, VDeckError) else "Recovery failed"
                     self.store.save_runtime(runtime)
+                    self.store.event(connection_id, "retry", runtime.error_code)
                     self._record_error(connection_id, metadata.protocol, "recover", exc)
-                    if state.kill_switch and attempt < len(self.recovery_delays):
+                    if attempt < len(self.recovery_delays):
                         try:
-                            await self._refresh_endpoint_cache(backend, metadata, runtime)
-                        except Exception as refresh_exc:
-                            self._record_error(
-                                connection_id,
-                                metadata.protocol,
-                                "endpoint_refresh",
-                                refresh_exc,
-                            )
-                    elif attempt < len(self.recovery_delays):
-                        try:
-                            await backend.resolve_endpoint_cache(metadata, runtime, force=True)
+                            if state.kill_switch:
+                                await self._refresh_endpoint_cache(backend, metadata, runtime)
+                            else:
+                                await backend.resolve_endpoint_cache(metadata, runtime, force=True)
                         except Exception as refresh_exc:
                             self._record_error(connection_id, metadata.protocol, "endpoint_refresh", refresh_exc)
         async with self.lock:
@@ -449,6 +498,7 @@ class VPNManager:
             runtime.state = ConnectionState.ERROR.value
             runtime.error_code = "RECOVERY_EXHAUSTED"
             runtime.error_message = "Automatic recovery attempts were exhausted"
+            self.store.event(connection_id, "exhausted", runtime.recovery_error_code)
             self.store.save_runtime(runtime)
             if self.store.logger:
                 self.store.logger.warning(
@@ -518,12 +568,44 @@ class VPNManager:
             }
         )
 
+    def _cleanup_items(self, current: RuntimeState, state: PersistentState) -> list[str]:
+        if current.state != "ERROR" or (state.desired_state != "OFF" and current.error_code != "CLEANUP_PENDING"):
+            return []
+        resources = {
+            "interface": current.interface,
+            "process": current.process,
+            "routes": current.owned_routes,
+            "dns": (self.store.runtime / "dns-ownership.json").exists(),
+            "firewall": current.firewall_active or current.ipv6_guard,
+        }
+        items = [key for key, owned in resources.items() if owned]
+        return items or (["verify"] if current.error_code == "CLEANUP_PENDING" else [])
+
     def snapshot(self) -> dict[str, Any]:
-        runtime = self.store.load_runtime().to_dict()
+        state = self.store.load_state()
+        current = self.store.load_runtime()
+        runtime = current.to_dict()
+        runtime["cleanup_items"] = self._cleanup_items(current, state)
+        if current.state == "CONNECTED":
+            ping = self.store.live_ping
+            if ping and ping[:2] == (current.connection_id, current.started_at):
+                with suppress(ValueError, TypeError):
+                    age = (datetime.now(timezone.utc) - datetime.fromisoformat(ping[3])).total_seconds()
+                    if 0 <= age < 120:
+                        runtime.update(ping_ms=ping[2], ping_at=ping[3])
+            if current.interface and re.fullmatch(r"vdeck-[0-9a-f]{8}", current.interface):
+                stats = Path("/sys/class/net") / current.interface / "statistics"
+                with suppress(OSError, ValueError):
+                    runtime.update({key: int((stats / key).read_text()) for key in ("rx_bytes", "tx_bytes")})
+        runtime["checking_network"] = self._checking_network_revision == self.network_revision
+        runtime["recovery_limit"] = len(self.recovery_delays)
         runtime.pop("boot_id", None)
         runtime.pop("endpoint_cache", None)
+        runtime.pop("process", None)
+        runtime.pop("owned_routes", None)
         return {
-            "settings": self.store.load_state().to_dict(),
+            "settings": state.to_dict(),
+            "events": self.store.history(),
             "runtime": runtime,
             "connections": [item.to_dict() for item in self.store.list()],
         }

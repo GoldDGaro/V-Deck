@@ -480,7 +480,7 @@ class RuntimePipelineTests(unittest.IsolatedAsyncioTestCase):
         connection_id = await self.import_profile("awg")
         self.service.dns.cleanup = AsyncMock(side_effect=VDeckError("DNS_RESTORE_FAILED", "pending"))
         self.service.binaries.prepare = Mock()
-        self.service._network_monitor = AsyncMock()
+        self.service.monitor._network_monitor = AsyncMock()
         await self.service.initialize()
         snapshot = await self.service.get_snapshot()
         self.assertTrue(snapshot["success"])
@@ -502,10 +502,18 @@ class RuntimePipelineTests(unittest.IsolatedAsyncioTestCase):
         errors = asyncio.StreamReader()
         errors.feed_eof()
         process = Mock(stdout=stream, stderr=errors, returncode=0, wait=AsyncMock(return_value=0))
-        with patch("vdeck.service.asyncio.create_subprocess_exec", AsyncMock(return_value=process)) as spawn:
-            await self.service._watch_network_devices()
+        with patch("vdeck.monitor.asyncio.create_subprocess_exec", AsyncMock(return_value=process)) as spawn:
+            await self.service.monitor._watch_network_devices()
+            await self.service.monitor.process_changes()
         self.assertEqual(spawn.call_args.args, ("nmcli", "--colors", "no", "device", "monitor"))
         self.assertEqual(spawn.call_args.kwargs["env"]["LC_ALL"], "C")
+
+    async def test_network_burst_requires_only_one_check(self):
+        manager = self.service.manager
+        with patch.object(manager, "network_event", AsyncMock()) as check:
+            await self.monitor_events("wlan0: disconnected\nwlan0: connecting\nwlan0: connected\n")
+            check.assert_awaited_once()
+            self.assertFalse(await self.service.monitor.process_changes())
 
     async def test_wifi_restored_after_exhaustion_restarts_recovery_but_own_events_do_not(self):
         connection_id = await self.import_profile("awg")
@@ -539,10 +547,10 @@ class RuntimePipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.store.load_runtime().process["pid"], pid)
 
     async def test_network_monitor_resumes_after_nm_exit_with_bounded_backoff(self):
-        self.service._watch_network_devices = AsyncMock(side_effect=[None, asyncio.CancelledError])
-        with patch("vdeck.service.asyncio.sleep", AsyncMock()) as sleep, self.assertRaises(asyncio.CancelledError):
-            await self.service._network_monitor()
-        self.assertEqual(self.service._watch_network_devices.await_count, 2)
+        self.service.monitor._watch_network_devices = AsyncMock(side_effect=[None, asyncio.CancelledError])
+        with patch("vdeck.monitor.asyncio.sleep", AsyncMock()) as sleep, self.assertRaises(asyncio.CancelledError):
+            await self.service.monitor._network_monitor()
+        self.assertEqual(self.service.monitor._watch_network_devices.await_count, 2)
         sleep.assert_awaited_once_with(5)
 
     async def test_killswitch_dns_failure_after_successful_preflight_never_publishes_connected(self):

@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import uuid
@@ -53,8 +54,46 @@ class VDeckStore:
         self.reports = root / "reports"
         for directory in (root, self.configs, self.state_dir, self.runtime, self.logs, self.reports):
             secure_mkdir(directory)
+        self.probe_epoch = 0
+        self.live_ping: tuple[str, str | None, int, str] | None = None
+        self.history_path = self.state_dir / "events.json"
         self.state_path = self.state_dir / "state.json"
         self.runtime_path = self.runtime / "runtime.json"
+
+    def invalidate_ping(self) -> None:
+        self.probe_epoch += 1
+        self.live_ping = None
+
+    def history(self) -> list[dict[str, Any]]:
+        try:
+            items = read_json(self.history_path, [])
+            if isinstance(items, list):
+                return [
+                    e
+                    for e in items[-100:]
+                    if isinstance(e, dict) and set(e) == {"id", "at", "kind", "connection_id", "code"}
+                ]
+        except Exception:
+            if self.logger:
+                self.logger.warning("Unable to read connection history")
+        return []
+
+    def event(self, connection_id: str | None, kind: str, code: str | None = None) -> None:
+        # Never persist names, endpoints, command output or exception messages here.
+        if not connection_id:
+            return
+        try:
+            item = dict(
+                id=uuid.uuid4().hex,
+                at=utc_now(),
+                kind=kind,
+                connection_id=connection_id,
+                code=code if code and re.fullmatch(r"[A-Z][A-Z_0-9]{1,63}", code) else None,
+            )
+            atomic_write_json(self.history_path, self.history()[-99:] + [item])
+        except Exception:
+            if self.logger:
+                self.logger.warning("Unable to record connection event")
 
     def load_state(self) -> PersistentState:
         raw = read_json(self.state_path, {})
@@ -280,6 +319,8 @@ class VDeckStore:
         if not directory.exists():
             raise VDeckError("CONNECTION_NOT_FOUND", "Connection was not found")
         tombstone = self.configs / f".{connection_id}.deleting"
+        if self.history_path.is_file():
+            atomic_write_json(self.history_path, [e for e in self.history() if e["connection_id"] != connection_id])
         os.replace(directory, tombstone)
         shutil.rmtree(tombstone)
 

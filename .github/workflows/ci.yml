@@ -38,6 +38,16 @@ jobs:
       - run: python -m mypy py_modules main.py scripts
       - run: python -m unittest discover -s tests -q
 
+  wireguard-lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y wireguard-tools iproute2 iputils-ping
+      - run: sudo env PYTHONPATH=py_modules python3 tests/network_lab.py
+
   frontend:
     runs-on: ubuntu-24.04
     steps:
@@ -58,7 +68,7 @@ jobs:
 
   release-smoke:
     runs-on: ubuntu-24.04
-    needs: [backend, frontend, premium-helper]
+    needs: [backend, frontend, premium-helper, wireguard-lab]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -75,16 +85,14 @@ jobs:
       - run: pnpm build
       - run: python scripts/elf_audit.py bin/*
       - run: python scripts/fetch_sources.py
-      - run: python scripts/build_release.py
-      - run: python scripts/verify_release.py ../outputs/V-Deck-v0.2.0.zip
-      - run: python scripts/verify_source.py ../outputs/V-Deck-v0.2.0-source.zip
-      - name: Stage release artifacts inside the workspace
+      - run: python scripts/build_release.py --output-dir release
+      - name: Verify packaged artifacts
         run: |
-          mkdir -p release
-          cp ../outputs/V-Deck-v0.2.0.zip release/
-          cp ../outputs/V-Deck-v0.2.0-source.zip release/
+          version=$(node -p "require('./package.json').version")
+          python scripts/verify_release.py "release/V-Deck-v${version}.zip"
+          python scripts/verify_source.py "release/V-Deck-v${version}-source.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: v-deck-release
-          path: release/V-Deck-v0.2.0*.zip
+          path: release/V-Deck-v*.zip
           if-no-files-found: error

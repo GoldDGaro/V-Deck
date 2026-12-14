@@ -45,6 +45,8 @@ class ConnectionMetadata:
     updated_at: str
     last_used_at: str | None = None
     last_ping_ms: int | None = None
+    last_ping_at: str | None = None
+    favorite: bool = False
     source_format: str = ""
     requires_username_password: bool = False
     requires_key_passphrase: bool = False
@@ -71,6 +73,7 @@ class PersistentState:
     auto_connect: bool = False
     kill_switch: bool = False
     kill_switch_warning_seen: bool = False
+    notifications: str = "errors"
     language: str = "automatic"
 
     @classmethod
@@ -92,6 +95,7 @@ class RuntimeState:
     error_code: str | None = None
     error_message: str | None = None
     recovery_attempt: int = 0
+    recovery_error_code: str | None = None
     boot_id: str | None = None
     process: dict[str, Any] = field(default_factory=dict)
     owned_routes: list[dict[str, Any]] = field(default_factory=list)

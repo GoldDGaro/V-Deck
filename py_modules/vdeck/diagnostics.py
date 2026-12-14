@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .atomic import atomic_write_bytes
 from .backends.registry import BackendRegistry
 from .backends.wireguard import effective_routes, traffic_probe_targets
@@ -22,7 +23,7 @@ from .models import CheckStatus, ConnectionState, RuntimeState
 from .network import FirewallManager, NetworkInspector
 from .runner import CommandRunner
 from .security import sanitize, sanitize_report
-from .storage import VDeckStore
+from .storage import VDeckStore, utc_now
 
 
 def _mask_ip(value: str | None) -> str | None:
@@ -72,14 +73,17 @@ class DiagnosticsManager:
 
     async def _measure_ping(self, runtime: RuntimeState, routes: list[str]) -> int | None:
         logger = getattr(self.runner, "logger", None) or logging.getLogger(__name__)
+        epoch = self.store.probe_epoch
         for targets in traffic_probe_targets(routes).values():
             for target in targets:
                 # Never continue probing a stale interface after Disconnect/switch.
-                if not runtime.interface or not self._same_session(runtime):
+                if epoch != self.store.probe_epoch or not runtime.interface or not self._same_session(runtime):
                     return None
                 code, exit_code, exception, ping_ms = "PING_FAILED", None, None, None
                 try:
                     _, device = await self.inspector.route_to(target)
+                    if epoch != self.store.probe_epoch or not self._same_session(runtime):
+                        return None
                     if device != runtime.interface:
                         code = "PING_ROUTE_MISMATCH"
                         continue
@@ -120,9 +124,56 @@ class DiagnosticsManager:
                     )
         return None
 
+    async def _sample(self, runtime: RuntimeState, routes: list[str], epoch: int) -> int | None:
+        if epoch != self.store.probe_epoch or not runtime.connection_id:
+            return None
+        ms = await self._measure_ping(runtime, routes)
+        if epoch != self.store.probe_epoch or not self._same_session(runtime):
+            return None
+        if ms is None:
+            self.store.live_ping = None
+            return None
+        current = self.store.get(runtime.connection_id)
+        at = utc_now()
+        current.last_ping_at = at
+        current.last_ping_ms = ms
+        self.store.update_metadata(current)
+        self.store.live_ping = (current.id, runtime.started_at, ms, at)
+        return ms
+
+    async def sample_latency(self, runtime: RuntimeState) -> None:
+        if not runtime.connection_id or not runtime.interface or not self._same_session(runtime):
+            return
+        profile = self.store.get(runtime.connection_id)
+        if profile.protocol == "xray":
+            return
+        info = self.store.parsed_runtime_info(profile.id)
+        routes = (
+            effective_routes(info)
+            if profile.protocol in {"wireguard", "amneziawg"}
+            else list(info.get("allowed_ips", []))
+        )
+        await self._sample(runtime, routes, self.store.probe_epoch)
+
     async def collect(self, connection_id: str, *, include_external_ip: bool = False) -> dict[str, Any]:
         metadata = self.store.get(connection_id)
         runtime = self.store.load_runtime()
+        epoch = self.store.probe_epoch
+        if runtime.connection_id != connection_id or runtime.state != "CONNECTED":
+            return dict(
+                overall="NOT_APPLICABLE",
+                protocol=metadata.protocol,
+                checks={},
+                external_ip=None,
+                ping_ms=None,
+                last_ping_ms=metadata.last_ping_ms,
+                last_ping_at=metadata.last_ping_at,
+                session_seconds=None,
+                rx_bytes=0,
+                tx_bytes=0,
+                interface=None,
+                state=runtime.state if runtime.connection_id == connection_id else "DISCONNECTED",
+            )
         backend_available = True
         backend = self.registry.get(metadata.protocol)
         active = runtime.connection_id == connection_id
@@ -144,15 +195,7 @@ class DiagnosticsManager:
             try:
                 if metadata.protocol == "xray":
                     raise ValueError("ICMP is not supported by this Xray TUN")
-                ping_ms = await self._measure_ping(runtime, configured_routes)
-                if not self._same_session(runtime):
-                    ping_ms = None
-                if ping_ms is not None:
-                    # A probe yields: do not resurrect a deleted profile or
-                    # overwrite a concurrent rename with its stale metadata.
-                    current = self.store.get(connection_id)
-                    current.last_ping_ms = ping_ms
-                    self.store.update_metadata(current)
+                ping_ms = await self._sample(runtime, configured_routes, epoch)
             except Exception:
                 ping_available = False
             if backend_available:
@@ -223,12 +266,20 @@ class DiagnosticsManager:
                 "Full tunnel" if full else "Limited routing / Split tunnel",
             ),
             "internet": check(
-                CheckStatus.UNKNOWN
+                CheckStatus.NOT_APPLICABLE
+                if metadata.protocol == "xray"
+                else CheckStatus.UNKNOWN
                 if not ping_available
                 else CheckStatus.OK
                 if ping_ms is not None
                 else CheckStatus.WARNING,
-                "Ping utility unavailable" if not ping_available else "ICMP may be blocked" if ping_ms is None else "",
+                "ICMP unsupported"
+                if metadata.protocol == "xray"
+                else "Ping utility unavailable"
+                if not ping_available
+                else "ICMP may be blocked"
+                if ping_ms is None
+                else "",
             ),
             "ipv4": check(
                 CheckStatus.UNKNOWN
@@ -253,7 +304,9 @@ class DiagnosticsManager:
             "protocol": metadata.protocol,
             "checks": checks,
             "external_ip": None,
-            "ping_ms": ping_ms if ping_ms is not None else metadata.last_ping_ms,
+            "ping_ms": ping_ms if epoch == self.store.probe_epoch and self._same_session(runtime) else None,
+            "last_ping_ms": metadata.last_ping_ms,
+            "last_ping_at": metadata.last_ping_at,
             "session_seconds": duration,
             "rx_bytes": status.get("rx_bytes", 0),
             "tx_bytes": status.get("tx_bytes", 0),
@@ -275,7 +328,7 @@ class DiagnosticsManager:
                 stream.seek(max(0, log_path.stat().st_size - 100_000))
                 logs = stream.read(100_000).decode("utf-8", errors="replace")
         report = {
-            "vdeck_version": "0.2.0",
+            "vdeck_version": __version__,
             "steamos": sanitize(os_release),
             "decky_version": decky_version,
             "architecture": platform.machine(),

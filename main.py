@@ -14,6 +14,7 @@ MODULE_ROOT = PLUGIN_ROOT / "py_modules"
 if str(MODULE_ROOT) not in sys.path:
     sys.path.insert(0, str(MODULE_ROOT))
 
+from vdeck import __version__  # noqa: E402
 from vdeck.import_logging import log_import_event  # noqa: E402
 from vdeck.service import VDeckService  # noqa: E402
 
@@ -43,7 +44,7 @@ class Plugin:
         package_logger.setLevel(logging.INFO)
         package_logger.propagate = False
         await self.service.initialize()
-        decky.logger.info("V-Deck 0.2.0 initialized")
+        decky.logger.info("V-Deck %s initialized", __version__)
 
     async def _unload(self) -> None:
         await self.service.shutdown(uninstall=False)
@@ -74,6 +75,15 @@ class Plugin:
     async def connect(self, connection_id: str) -> dict[str, Any]:
         return await self.service.connect(connection_id)
 
+    async def favorite_connection(self, connection_id: str, enabled: bool) -> dict[str, Any]:
+        return await self.service.favorite_connection(connection_id, enabled)
+
+    async def premium_favorite(self, subscription_id: str, country: str, enabled: bool) -> dict[str, Any]:
+        return await self.service.premium_favorite(subscription_id, country, enabled)
+
+    async def premium_forget(self, subscription_id: str) -> dict[str, Any]:
+        return await self.service.premium_forget(subscription_id)
+
     async def premium_subscriptions(self) -> dict[str, Any]:
         return await self.service.premium_subscriptions()
 
@@ -86,8 +96,11 @@ class Plugin:
     async def premium_select(self, subscription_id: str, country: str) -> dict[str, Any]:
         return await self.service.premium_select(subscription_id, country)
 
-    async def disconnect(self) -> dict[str, Any]:
-        return await self.service.disconnect()
+    async def retry_recovery(self, connection_id: str) -> dict[str, Any]:
+        return await self.service.retry_recovery(connection_id)
+
+    async def disconnect(self, pending_cleanup_only: bool = False) -> dict[str, Any]:
+        return await self.service.disconnect(pending_cleanup_only)
 
     async def rename_connection(self, connection_id: str, display_name: str) -> dict[str, Any]:
         return await self.service.rename_connection(connection_id, display_name)
@@ -101,9 +114,9 @@ class Plugin:
         return await self.service.save_credentials(connection_id, username, password, passphrase)
 
     async def update_settings(
-        self, auto_connect: bool, kill_switch: bool, language: str, warning_seen: bool
+        self, auto_connect: bool, kill_switch: bool, language: str, warning_seen: bool, notifications: str | None = None
     ) -> dict[str, Any]:
-        return await self.service.update_settings(auto_connect, kill_switch, language, warning_seen)
+        return await self.service.update_settings(auto_connect, kill_switch, language, warning_seen, notifications)
 
     async def get_diagnostics(self, connection_id: str) -> dict[str, Any]:
         return await self.service.get_diagnostics(connection_id)

@@ -1,7 +1,16 @@
-import type { Connection, Runtime } from "./types";
+import type { Connection, Protocol, Runtime } from "./types";
 
-export function sortConnections(connections: Connection[]): Connection[] {
+export function sortConnections(
+  connections: Connection[],
+  currentId?: string | null,
+): Connection[] {
   return [...connections].sort((left, right) => {
+    if (left.id !== right.id) {
+      if (left.id === currentId) return -1;
+      if (right.id === currentId) return 1;
+    }
+    if (Boolean(left.favorite) !== Boolean(right.favorite))
+      return left.favorite ? -1 : 1;
     const leftDate = left.last_used_at ?? left.created_at;
     const rightDate = right.last_used_at ?? right.created_at;
     return rightDate.localeCompare(leftDate);
@@ -37,4 +46,14 @@ export function formatDuration(seconds: number | null): string {
 
 export function truncateName(value: string, limit = 54): string {
   return value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
+}
+
+export function protocolLabel(protocol: Protocol): string {
+  return protocol === "amneziawg"
+    ? "AmneziaWG"
+    : protocol === "wireguard"
+      ? "WireGuard"
+      : protocol === "xray"
+        ? "Xray Reality"
+        : "OpenVPN";
 }

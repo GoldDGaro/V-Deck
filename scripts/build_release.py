@@ -27,6 +27,7 @@ INSTALL_FILES = {
     "SOURCE_OFFER.md",
     "THIRD_PARTY_NOTICES.md",
     "CHANGELOG.md",
+    "TESTING-0.3.0.md",
     "backend/versions.json",
     "backend/NATIVE_BUILD.md",
     "backend/premium/BUILD.md",
@@ -134,8 +135,9 @@ def main() -> int:
     parser.add_argument("--research-dir", type=Path, default=WORK / "research")
     arguments = parser.parse_args()
     arguments.output_dir.mkdir(parents=True, exist_ok=True)
-    install = arguments.output_dir / "V-Deck-v0.2.0.zip"
-    source = arguments.output_dir / "V-Deck-v0.2.0-source.zip"
+    version = json.loads((PROJECT / "package.json").read_text(encoding="utf-8"))["version"]
+    install = arguments.output_dir / f"V-Deck-v{version}.zip"
+    source = arguments.output_dir / f"V-Deck-v{version}-source.zip"
     build_install(install)
     build_source(source, arguments.research_dir)
     sums = arguments.output_dir / "SHA256SUMS.txt"
@@ -145,7 +147,7 @@ def main() -> int:
         newline="\n",
     )
     manifest = {
-        "version": "0.2.0",
+        "version": version,
         "install": install.name,
         "source": source.name,
         "install_sha256": _sha256(install),

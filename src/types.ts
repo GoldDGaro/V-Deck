@@ -15,6 +15,8 @@ export interface Connection {
   updated_at: string;
   last_used_at: string | null;
   last_ping_ms: number | null;
+  last_ping_at?: string | null;
+  favorite?: boolean;
   source_format: string;
   requires_username_password: boolean;
   requires_key_passphrase: boolean;
@@ -26,6 +28,9 @@ export interface Connection {
 
 export interface PremiumSubscription {
   id: string;
+  expires_at?: string | null;
+  favorites?: string[] | null;
+  latencies?: Record<string, { ms: number; at: string }> | null;
   locations: { code: string; name: string }[];
   country: string | null;
   connection_id: string | null;
@@ -37,6 +42,7 @@ export interface PremiumResponse extends RpcResponse {
 }
 
 export interface Settings {
+  notifications?: "all" | "errors" | "off";
   desired_state: "ON" | "OFF";
   active_connection_id: string | null;
   last_active_connection_id: string | null;
@@ -53,10 +59,28 @@ export interface Runtime {
   started_at: string | null;
   error_code: string | null;
   error_message: string | null;
+  cleanup_items?: string[];
+  firewall_active?: boolean;
+  ping_ms?: number;
+  ping_at?: string;
+  rx_bytes?: number;
+  tx_bytes?: number;
   recovery_attempt: number;
+  checking_network?: boolean;
+  recovery_limit?: number;
+  recovery_error_code?: string | null;
+}
+
+export interface ProfileEvent {
+  id: string;
+  connection_id: string;
+  kind: string;
+  at: string;
+  code: string | null;
 }
 
 export interface Snapshot {
+  events?: ProfileEvent[];
   settings: Settings;
   runtime: Runtime;
   connections: Connection[];
@@ -76,6 +100,7 @@ export interface RpcResponse {
 export type SnapshotResponse = RpcResponse & Snapshot;
 
 export interface ImportValidation extends RpcResponse {
+  protocol?: Protocol;
   path: string;
   display_name: string;
   requires_username_password: boolean;
@@ -89,7 +114,9 @@ export interface DiagnosticCheck {
 
 export interface Diagnostics {
   external_ip_checks?: ExternalIpChecks;
-  overall: "OK" | "WARNING" | "ERROR";
+  last_ping_ms?: number | null;
+  last_ping_at?: string | null;
+  overall: "NOT_APPLICABLE" | "OK" | "WARNING" | "ERROR";
   protocol: Protocol;
   checks: Record<string, DiagnosticCheck>;
   external_ip: string | null;

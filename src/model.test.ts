@@ -39,6 +39,17 @@ describe("frontend model", () => {
     ]);
   });
 
+  it("keeps the current profile first even after another profile was imported", () => {
+    const values = [
+      connection("new", "2026", null),
+      connection("current", "2020", "2025"),
+    ];
+    expect(sortConnections(values, "current").map((item) => item.id)).toEqual([
+      "current",
+      "new",
+    ]);
+  });
+
   it("maps runtime only to the active card", () => {
     const runtime = { connection_id: "a", state: "CONNECTING" } as Runtime;
     expect(connectionStatus(connection("a", "2020", null), runtime)).toBe(

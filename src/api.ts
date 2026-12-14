@@ -9,6 +9,16 @@ import type {
   SnapshotResponse,
 } from "./types";
 
+export const favoriteConnection = callable<[string, boolean], RpcResponse>(
+  "favorite_connection",
+);
+export const premiumFavorite = callable<
+  [string, string, boolean],
+  PremiumResponse
+>("premium_favorite");
+export const premiumForget = callable<[string], PremiumResponse>(
+  "premium_forget",
+);
 export const getSnapshot = callable<[], SnapshotResponse>("get_snapshot");
 export const premiumSubscriptions = callable<[], PremiumResponse>(
   "premium_subscriptions",
@@ -29,7 +39,7 @@ export const logImportEvent = callable<
   RpcResponse
 >("log_import_event");
 export const validateImport = callable<
-  [protocol: Protocol, path: string, realpath: string],
+  [protocol: Protocol | "auto", path: string, realpath: string],
   ImportValidation
 >("validate_import");
 export const importConnection = callable<
@@ -44,7 +54,12 @@ export const importConnection = callable<
   RpcResponse
 >("import_connection");
 export const connect = callable<[connectionId: string], RpcResponse>("connect");
-export const disconnect = callable<[], RpcResponse>("disconnect");
+export const retryRecovery = callable<[connectionId: string], RpcResponse>(
+  "retry_recovery",
+);
+export const disconnect = callable<[pendingCleanupOnly?: boolean], RpcResponse>(
+  "disconnect",
+);
 export const renameConnection = callable<
   [connectionId: string, name: string],
   RpcResponse
@@ -67,6 +82,7 @@ export const updateSettings = callable<
     killSwitch: boolean,
     language: string,
     warningSeen: boolean,
+    notifications?: string,
   ],
   RpcResponse
 >("update_settings");

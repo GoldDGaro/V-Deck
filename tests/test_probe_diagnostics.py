@@ -11,10 +11,17 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import test_runtime_pipeline as pipeline
+from vdeck.backends.wireguard import handshake_probe_target
 from vdeck.diagnostics import DiagnosticsManager
 from vdeck.models import RuntimeState
 from vdeck.network import NetworkInspector, first_success
 from vdeck.runner import CommandResult
+
+
+class SingleDestinationTests(unittest.TestCase):
+    def test_single_host_routes(self):
+        self.assertEqual(handshake_probe_target(["10.99.0.1/32"]), "10.99.0.1")
+        self.assertEqual(handshake_probe_target(["fd00::1/128"]), "fd00::1")
 
 
 class DnsProbeTests(unittest.IsolatedAsyncioTestCase):
@@ -294,8 +301,33 @@ class PingDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all("-I" in args for args in calls))
             await self.service.disconnect()
             calls.clear()
-            self.assertEqual((await self.manager.collect(self.connection))["ping_ms"], 74)
+            inactive = await self.manager.collect(self.connection)
+            self.assertIsNone(inactive["ping_ms"])
+            self.assertEqual(inactive["overall"], "NOT_APPLICABLE")
+            self.assertEqual(inactive["last_ping_ms"], 74)
+            self.assertTrue(inactive["last_ping_at"])
             self.assertEqual(calls, [])
+
+    async def test_sleep_during_ping_invalidates_inflight_sample(self):
+        async def answer(args):
+            self.service.monitor._request_check()
+            return CommandResult(tuple(args), 0, "time=10 ms", "")
+
+        with self.ping_runner(answer):
+            await self.manager.sample_latency(self.service.store.load_runtime())
+        self.assertIsNone(self.service.store.get(self.connection).last_ping_ms)
+        self.assertNotIn("ping_ms", self.service.manager.snapshot()["runtime"])
+
+    async def test_background_ping_does_not_run_full_diagnostics(self):
+        async def answer(args):
+            return CommandResult(tuple(args), 0, "time=14 ms", "")
+
+        with self.ping_runner(answer), patch.object(self.manager, "collect", AsyncMock()) as full:
+            await self.manager.sample_latency(self.service.store.load_runtime())
+            full.assert_not_called()
+        self.assertEqual(self.service.manager.snapshot()["runtime"]["ping_ms"], 14)
+        self.service.monitor._request_check()
+        self.assertNotIn("ping_ms", self.service.manager.snapshot()["runtime"])
 
     async def test_route_mismatch_never_sends_ping_and_does_not_invent_latency(self):
         packet = AsyncMock(side_effect=AssertionError("unexpected packet"))
@@ -331,7 +363,8 @@ class PingDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             self.assertLogs(self.service.logger, "INFO") as captured,
         ):
             result = await self.manager.collect(self.connection)
-        self.assertEqual(result["ping_ms"], 41)
+        self.assertIsNone(result["ping_ms"])
+        self.assertEqual(result["last_ping_ms"], 41)
         self.assertNotEqual(result["checks"]["internet"]["status"], "OK")
         self.assertNotIn("secret", " ".join(captured.output))
 

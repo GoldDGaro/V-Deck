@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -21,11 +19,12 @@ from .logging_utils import ErrorHistory, create_logger, safe_exception_details
 from .manager import VPNManager
 from .migration import MigrationManager
 from .models import ConnectionState, Protocol
+from .monitor import NetworkMonitor
 from .network import DnsManager, FirewallManager, NetworkInspector, RouteManager
 from .parsers import parse_config
 from .premium import PremiumManager
-from .runner import CommandResult, CommandRunner, check_loader_error, child_environment
-from .security import ensure_regular_file, sanitize
+from .runner import CommandRunner
+from .security import ensure_regular_file
 from .storage import VDeckStore, display_name_from_path, utc_now
 
 
@@ -68,8 +67,7 @@ class VDeckService:
             self.store, self.registry, self.runner, self.inspector, self.firewall, self.binaries, self.errors
         )
         self.migration = MigrationManager(self.store, legacy_root)
-        self._tasks: list[asyncio.Task[Any]] = []
-        self._network_process: asyncio.subprocess.Process | None = None
+        self.monitor = NetworkMonitor(self.manager, self.diagnostics, self.logger)
         self._external_ip_lock = asyncio.Lock()
         self._external_ip_samples: dict[str, Any] = {"before": None, "after": None}
 
@@ -87,106 +85,14 @@ class VDeckService:
             runtime.error_message = "Previous VPN resources could not be cleaned up; see technical log"
             self.store.save_runtime(runtime)
             self.logger.error("initialization cleanup pending code=%s", runtime.error_code)
-        self._tasks.append(asyncio.create_task(self._health_loop()))
-        self._tasks.append(asyncio.create_task(self._ping_loop()))
-        self._tasks.append(asyncio.create_task(self._network_monitor()))
+        self.monitor.start()
 
     async def shutdown(self, uninstall: bool = False) -> None:
-        recovery = self.manager._recovery_task
-        if recovery and not recovery.done():
-            recovery.cancel()
-            await asyncio.gather(recovery, return_exceptions=True)
-        for task in self._tasks:
-            task.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
-        self._tasks.clear()
-        if self._network_process and self._network_process.returncode is None:
-            self._network_process.terminate()
-            await self._network_process.wait()
+        # Stop event producers before cancelling the recovery task they can schedule.
+        await self.monitor.stop()
+        await self.manager.cancel_recovery()
         if uninstall:
             await self.manager.stop(manual=True)
-
-    async def _health_loop(self) -> None:
-        while True:
-            await asyncio.sleep(15)
-            try:
-                await self.manager.health_check()
-            except Exception as exc:
-                self.logger.warning("Health check failed: %s", safe_exception_details(exc))
-
-    async def _ping_loop(self) -> None:
-        while True:
-            await asyncio.sleep(60)
-            runtime = self.store.load_runtime()
-            if runtime.state == ConnectionState.CONNECTED.value and runtime.connection_id:
-                try:
-                    await self.diagnostics.collect(runtime.connection_id, include_external_ip=False)
-                except Exception as exc:
-                    self.logger.info("Active tunnel ping probe unavailable: %s", safe_exception_details(exc))
-
-    async def _network_monitor(self) -> None:
-        while True:
-            try:
-                await self._watch_network_devices()
-            except Exception as exc:
-                self.logger.warning("Network monitor failed: %s", safe_exception_details(exc))
-            # NM can restart independently of Decky. Resume monitoring instead
-            # of permanently losing Wi-Fi-restored events after EOF.
-            await asyncio.sleep(5)
-
-    async def _watch_network_devices(self) -> None:
-        try:
-            self._network_process = await asyncio.create_subprocess_exec(
-                "nmcli",
-                "--colors",
-                "no",
-                "device",
-                "monitor",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=child_environment(),
-            )
-        except OSError as exc:
-            self.logger.info("NetworkManager monitor unavailable details=%s", safe_exception_details(exc))
-            return
-        process = self._network_process
-        assert process.stdout is not None and process.stderr is not None
-
-        async def drain_errors() -> bytes:
-            tail = b""
-            assert process.stderr is not None
-            while chunk := await process.stderr.read(1024):
-                tail = (tail + chunk)[-4096:]
-            return tail
-
-        errors = asyncio.create_task(drain_errors())
-        try:
-            while line := await process.stdout.readline():
-                # Never log device-monitor messages (they can name profiles).
-                device = line.decode(errors="replace").partition(":")[0]
-                if not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", device) or device.startswith(("vdeck-", "vdns-")):
-                    continue
-                self.logger.info("network device event device=%s", device)
-                try:
-                    await self.manager.network_event()
-                except Exception as exc:
-                    self.logger.warning("Network event failed: %s", safe_exception_details(exc))
-            code = await asyncio.wait_for(process.wait(), 5)
-            stderr = (await asyncio.wait_for(errors, 2)).decode(errors="replace")
-            self.logger.info("stage=NETWORK_MONITOR exit_code=%s stderr=%s", code, sanitize(stderr)[-800:])
-            check_loader_error(CommandResult(("nmcli",), code, "", stderr))
-        finally:
-            if process.returncode is None:
-                with suppress(ProcessLookupError):
-                    process.terminate()
-                try:
-                    await asyncio.wait_for(process.wait(), 2)
-                except asyncio.TimeoutError:
-                    with suppress(ProcessLookupError):
-                        process.kill()
-                    await process.wait()
-            errors.cancel()
-            await asyncio.gather(errors, return_exceptions=True)
 
     async def _rpc(self, operation: Callable[[], Awaitable[dict[str, Any]]]) -> dict[str, Any]:
         try:
@@ -200,7 +106,10 @@ class VDeckService:
 
     async def get_snapshot(self) -> dict[str, Any]:
         try:
+            check_pending = self.monitor.notice_resume()
             result = self.manager.snapshot()
+            if check_pending:
+                result["runtime"]["checking_network"] = True
         except VDeckError as exc:
             self.logger.error("snapshot failed code=%s", exc.code)
             return exc.response()
@@ -267,7 +176,7 @@ class VDeckService:
             self.logger.info("protocol selected protocol=%s", protocol)
             self.logger.info("validate_import started protocol=%s", protocol)
             try:
-                selected = self._protocol(protocol)
+                selected = None if protocol == "auto" else self._protocol(protocol)
                 source = self._accessible_import_path(realpath, path)
                 parsed = parse_config(selected, source)
             except Exception as exc:
@@ -278,8 +187,9 @@ class VDeckService:
                     safe_exception_details(exc),
                 )
                 raise
-            self.logger.info("validate_import succeeded protocol=%s source=%s", selected.value, source)
+            self.logger.info("validate_import succeeded protocol=%s source=%s", parsed.protocol, source)
             return ok(
+                protocol=parsed.protocol,
                 path=str(source),
                 display_name=display_name_from_path(source),
                 requires_username_password=parsed.requires_username_password,
@@ -333,8 +243,45 @@ class VDeckService:
         finally:
             self.store.audit(connection_id, "after connect")
 
-    async def disconnect(self) -> dict[str, Any]:
-        return await self._rpc(lambda: self.manager.stop(manual=True))
+    async def retry_recovery(self, connection_id: str) -> dict[str, Any]:
+        return await self._rpc(lambda: self.manager.retry_recovery(connection_id))
+
+    async def disconnect(self, pending_cleanup_only: bool = False) -> dict[str, Any]:
+        return await self._rpc(lambda: self.manager.stop(manual=True, pending_cleanup_only=pending_cleanup_only))
+
+    async def favorite_connection(self, connection_id: str, enabled: bool) -> dict[str, Any]:
+        async def operation() -> dict[str, Any]:
+            profile = self.store.get(connection_id)
+            profile.favorite = bool(enabled)
+            self.store.update_metadata(profile)
+            return ok(connection=profile.to_dict())
+
+        return await self._rpc(operation)
+
+    async def premium_favorite(self, subscription_id: str, country: str, enabled: bool) -> dict[str, Any]:
+        async def operation() -> dict[str, Any]:
+            async with self.manager.lock:
+                return ok(subscription=self.premium.favorite(subscription_id, country, enabled))
+
+        return await self._rpc(operation)
+
+    async def premium_forget(self, subscription_id: str) -> dict[str, Any]:
+        async def operation() -> dict[str, Any]:
+            async with self.manager.lock:
+                runtime = self.store.load_runtime()
+                if (
+                    runtime.state != "DISCONNECTED"
+                    or runtime.firewall_active
+                    or self.store.load_state().desired_state != "OFF"
+                ):
+                    raise VDeckError("PREMIUM_DISCONNECT_REQUIRED", "Disconnect before removing a subscription")
+                for profile in self.store.list():
+                    if profile.premium_id == subscription_id:
+                        self.manager.delete_stored(profile.id)
+                self.premium.forget(subscription_id)
+                return ok()
+
+        return await self._rpc(operation)
 
     async def premium_subscriptions(self) -> dict[str, Any]:
         async def operation() -> dict[str, Any]:
@@ -393,7 +340,7 @@ class VDeckService:
         return await self._rpc(operation)
 
     async def update_settings(
-        self, auto_connect: bool, kill_switch: bool, language: str, warning_seen: bool
+        self, auto_connect: bool, kill_switch: bool, language: str, warning_seen: bool, notifications: str | None = None
     ) -> dict[str, Any]:
         async def operation() -> dict[str, Any]:
             if language not in {"automatic", "ru", "en"}:
@@ -427,6 +374,8 @@ class VDeckService:
                 state.kill_switch = bool(kill_switch)
                 state.kill_switch_warning_seen = bool(warning_seen)
                 state.language = language
+                if notifications in ("all", "errors", "off"):
+                    state.notifications = str(notifications)
                 self.store.save_state(state)
                 self.store.save_runtime(runtime)
             return ok(settings=state.to_dict(), resolved_language=resolve_language(language))

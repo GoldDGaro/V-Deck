@@ -281,7 +281,7 @@ def validate_wireguard_network(parsed: ParsedConfig) -> ParsedConfig:
     return parsed
 
 
-def parse_wireguard_text(text: str, selected_protocol: Protocol, source_format: str = ".conf") -> ParsedConfig:
+def parse_wireguard_text(text: str, selected_protocol: Protocol | None, source_format: str = ".conf") -> ParsedConfig:
     entries = _parse_sectioned(text)
     sections = {section for section, _, _, _ in entries if section}
     if "interface" not in sections or "peer" not in sections:
@@ -293,6 +293,8 @@ def parse_wireguard_text(text: str, selected_protocol: Protocol, source_format: 
         raise VDeckError("CONFIG_WRONG_PROTOCOL_AWG", "This file looks like an AmneziaWG configuration")
     if selected_protocol == Protocol.AMNEZIAWG and not has_awg:
         raise VDeckError("CONFIG_WRONG_PROTOCOL_WG", "This file looks like a standard WireGuard configuration")
+    if selected_protocol is None:
+        selected_protocol = Protocol.AMNEZIAWG if has_awg else Protocol.WIREGUARD
     dangerous = field_names & WG_DANGEROUS_FIELDS
     if dangerous:
         raise VDeckError("CONFIG_UNSAFE_DIRECTIVE", f"Command hooks are not supported: {', '.join(sorted(dangerous))}")
@@ -393,6 +395,8 @@ def _decode_amnezia_container(text: str) -> dict[str, object]:
 def parse_amnezia_vpn(text: str) -> ParsedConfig:
     document = _decode_amnezia_container(text)
     containers = document.get("containers")
+    if not containers and isinstance(document.get("auth_data"), dict) and isinstance(document.get("api_config"), dict):
+        raise VDeckError("PREMIUM_IMPORT_REQUIRED", "Open this subscription in Amnezia Premium")
     if not isinstance(containers, list):
         raise VDeckError("AMNEZIA_UNSUPPORTED", "Unsupported Amnezia configuration format")
     matches = [
@@ -566,14 +570,29 @@ def parse_openvpn(path: Path) -> ParsedConfig:
     )
 
 
-def parse_config(protocol: Protocol, path: Path) -> ParsedConfig:
+def parse_config(protocol: Protocol | None, path: Path) -> ParsedConfig:
     suffix = path.suffix.lower()
+    text = None
+    if protocol is None:
+        if suffix == ".conf":
+            text = _decode_text(path)
+            if not text.lstrip().startswith(("{", "vless://")):
+                return parse_wireguard_text(text, None)
+            protocol = Protocol.XRAY
+        elif suffix == ".vpn":
+            protocol = Protocol.AMNEZIAWG
+        elif suffix == ".ovpn":
+            protocol = Protocol.OPENVPN
+        elif suffix in {".json", ".txt", ".vless"}:
+            protocol = Protocol.XRAY
+        else:
+            raise VDeckError("CONFIG_EXTENSION", "Unsupported configuration file extension")
     if protocol == Protocol.XRAY:
         from .xray_config import normalize_xray
 
         if suffix not in {".json", ".txt", ".conf", ".vless"}:
             raise VDeckError("CONFIG_EXTENSION", "Xray Reality requires JSON or a text file containing a vless:// link")
-        outbound, endpoints, dns = normalize_xray(_decode_text(path))
+        outbound, endpoints, dns = normalize_xray(text if text is not None else _decode_text(path))
         return ParsedConfig(
             protocol=Protocol.XRAY.value,
             runtime_config=json.dumps({"outbounds": [outbound]}),

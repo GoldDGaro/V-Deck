@@ -109,7 +109,7 @@ class SettingsAuditTests(unittest.IsolatedAsyncioTestCase):
         pid = self.service.store.load_runtime().process["pid"]
         self.dns.cleanup = AsyncMock(side_effect=VDeckError("DNS_RESTORE_FAILED", "Synthetic DNS cleanup failure"))
         self.service.binaries.prepare = lambda: None
-        self.service._network_monitor = AsyncMock()
+        self.service.monitor._network_monitor = AsyncMock()
         await self.service.initialize()
         self.assertFalse(self.system.live[pid])
         self.assertFalse(self.system.tun)
@@ -164,7 +164,8 @@ class SettingsAuditTests(unittest.IsolatedAsyncioTestCase):
         result = await manager.collect(inactive, include_external_ip=False)
         self.assertEqual(result["state"], "DISCONNECTED")
         self.assertIsNone(result["interface"])
-        self.assertEqual(result["checks"]["tunnel"]["status"], "ERROR")
+        self.assertEqual(result["overall"], "NOT_APPLICABLE")
+        self.assertEqual(result["checks"], {})
         backend.diagnostics.assert_not_awaited()
         self.assertTrue((await self.service.disconnect())["success"])
 

@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   callable: vi.fn(),
   connect: vi.fn(),
   disconnect: vi.fn(),
+  retryRecovery: vi.fn(),
   deleteConnection: vi.fn(),
   getDiagnostics: vi.fn(),
   checkExternalIp: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock("@decky/api", () => ({
       log_import_event: mocks.logImportEvent,
       connect: mocks.connect,
       disconnect: mocks.disconnect,
+      retry_recovery: mocks.retryRecovery,
       delete_connection: mocks.deleteConnection,
       get_diagnostics: mocks.getDiagnostics,
       check_external_ip: mocks.checkExternalIp,
@@ -301,6 +303,176 @@ describe("rendered Decky import flow", () => {
     ).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(mocks.getDiagnostics).toHaveBeenCalledTimes(2));
+  });
+
+  it("invalidates live metrics on wake and emits only one recovery notification", async () => {
+    const first = {
+      ...emptySnapshot,
+      settings: { ...emptySnapshot.settings, notifications: "all" },
+      connections: [{ ...connection, last_ping_ms: 42 }],
+      runtime: {
+        ...emptySnapshot.runtime,
+        state: "CONNECTED",
+        connection_id: connection.id,
+        ping_ms: 18,
+        ping_at: new Date().toISOString(),
+        rx_bytes: 2048,
+        tx_bytes: 4096,
+      },
+      events: [],
+    };
+    const event = {
+      id: "new",
+      kind: "recovered",
+      connection_id: connection.id,
+      at: new Date().toISOString(),
+      code: null,
+    };
+    mocks.getSnapshot
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce({
+        ...first,
+        runtime: { ...first.runtime, checking_network: true },
+      })
+      .mockResolvedValue({ ...first, events: [event] });
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        render(<DeckyHost plugin={createPlugin()} visible />);
+      });
+      expect(document.body.textContent).toContain("18 ms");
+      expect(document.body.textContent).not.toContain("42 ms");
+      expect(document.body.textContent).toContain("2.0 KB");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(document.body.textContent).not.toContain("18 ms");
+      expect(document.body.textContent).not.toContain("2.0 KB");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10000);
+      });
+      expect(mocks.toast).toHaveBeenCalledExactlyOnceWith({
+        title: "V-Deck",
+        body: "VPN restored",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears a transient status warning and ignores a late snapshot from before recovery", async () => {
+    const connected = {
+      ...emptySnapshot,
+      connections: [connection],
+      runtime: {
+        ...emptySnapshot.runtime,
+        state: "CONNECTED",
+        connection_id: connection.id,
+      },
+    };
+    let rejectOld!: (reason: Error) => void;
+    mocks.getSnapshot
+      .mockResolvedValueOnce({
+        ...connected,
+        runtime: { ...connected.runtime, checking_network: true },
+      })
+      .mockRejectedValueOnce(new Error("private transport details"))
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectOld = reject;
+          }),
+      )
+      .mockResolvedValue(connected);
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        render(<DeckyHost plugin={createPlugin()} visible />);
+      });
+      expect(screen.getByRole("status").textContent).toContain("Checking VPN");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(screen.getByRole("alert").textContent).toContain(
+        "VPN status unavailable",
+      );
+      expect(screen.getByRole("status").textContent).toBe("Status unknown");
+      expect(document.body.textContent).not.toContain(
+        "private transport details",
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10000);
+      });
+      await act(async () => {
+        rejectOld(new Error("late failure"));
+      });
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByRole("status").textContent).toBe("Connected");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows recovery progress, explains exhaustion and retries only the affected profile", async () => {
+    const snapshot = {
+      ...emptySnapshot,
+      connections: [
+        connection,
+        { ...connection, id: "other", display_name: "Other" },
+      ],
+      settings: { ...emptySnapshot.settings, desired_state: "ON" },
+      resolved_language: "ru",
+      runtime: {
+        ...emptySnapshot.runtime,
+        state: "RECOVERING",
+        connection_id: connection.id,
+        recovery_attempt: 2,
+        recovery_limit: 5,
+        recovery_error_code: "DNS_PROBE_FAILED",
+      },
+    };
+    mocks.getSnapshot.mockResolvedValue(snapshot);
+    render(<DeckyHost plugin={createPlugin()} visible />);
+    await screen.findByText("Восстанавливаем VPN · попытка 2 из 5");
+    expect(screen.getAllByText(/DNS не ответил через VPN/)).toHaveLength(1);
+    expect(
+      screen.queryByRole("button", { name: "Повторить подключение" }),
+    ).toBeNull();
+    mocks.getSnapshot.mockResolvedValue({
+      ...snapshot,
+      runtime: {
+        ...snapshot.runtime,
+        state: "ERROR",
+        error_code: "RECOVERY_EXHAUSTED",
+        recovery_attempt: 5,
+      },
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(screen.getByText("Не удалось восстановить VPN")).toBeTruthy();
+    expect(screen.getByText(/DNS_PROBE_FAILED/)).toBeTruthy();
+    mocks.retryRecovery.mockImplementation(async () => {
+      mocks.getSnapshot.mockResolvedValue({
+        ...snapshot,
+        runtime: {
+          ...snapshot.runtime,
+          state: "CONNECTED",
+          recovery_attempt: 0,
+          recovery_error_code: null,
+        },
+      });
+      return { success: true, code: "OK" };
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Повторить подключение" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText(/DNS_PROBE_FAILED/)).toBeNull(),
+    );
+    expect(mocks.retryRecovery).toHaveBeenCalledExactlyOnceWith(connection.id);
+    expect(mocks.disconnect).not.toHaveBeenCalled();
+    expect(mocks.connect).not.toHaveBeenCalled();
   });
 
   it("allows manual OFF after recovery exhaustion while kill switch remains requested", async () => {
@@ -629,6 +801,67 @@ describe("rendered Decky import flow", () => {
     },
   );
 
+  it("imports an automatically detected profile once if refreshing the list needs a retry", async () => {
+    mocks.validateImport.mockResolvedValue({
+      ...validation,
+      protocol: "wireguard",
+    });
+    mocks.importConnection.mockResolvedValue({
+      success: true,
+      code: "OK",
+      connection,
+    });
+    render(<DeckyHost plugin={createPlugin()} visible />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add VPN" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose configuration file" }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Import" }));
+    await screen.findByRole("alert");
+    expect(mocks.validateImport).toHaveBeenCalledExactlyOnceWith(
+      "auto",
+      validation.path,
+      validation.path,
+    );
+    expect(mocks.importConnection).toHaveBeenCalledExactlyOnceWith(
+      "wireguard",
+      validation.path,
+      "Example VPN",
+      "",
+      "",
+      "",
+    );
+    mocks.getSnapshot.mockResolvedValue({
+      ...emptySnapshot,
+      connections: [connection],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Show saved profile" }));
+    await screen.findByText("Example VPN", { selector: "strong" });
+    expect(mocks.importConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries cleanup with a Disconnect request even if the original profile is unavailable", async () => {
+    mocks.getSnapshot.mockResolvedValue({
+      ...emptySnapshot,
+      runtime: {
+        ...emptySnapshot.runtime,
+        state: "ERROR",
+        error_code: "CLEANUP_PENDING",
+      },
+    });
+    mocks.disconnect.mockImplementation(async () => {
+      mocks.getSnapshot.mockResolvedValue(emptySnapshot);
+      return { success: true, code: "OK" };
+    });
+    render(<DeckyHost plugin={createPlugin()} visible />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Finish disconnecting" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(mocks.disconnect).toHaveBeenCalledExactlyOnceWith(true);
+    expect(mocks.connect).not.toHaveBeenCalled();
+  });
+
   it("reports a profile missing from the refreshed snapshot", async () => {
     mocks.importConnection.mockResolvedValue({
       success: true,
@@ -822,6 +1055,7 @@ describe("rendered Decky import flow", () => {
     const diagnostics = await screen.findByRole("button", {
       name: "Диагностика",
     });
+    fireEvent.click(screen.getByRole("button", { name: "Управление" }));
     for (const name of ["Диагностика", "Переименовать", "Удалить"]) {
       const button = screen.getByRole("button", { name });
       expect(button.style.width).toBe("100%");

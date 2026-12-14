@@ -27,7 +27,7 @@ def handshake_probe_target(allowed_ips: list[str]) -> str | None:
     for network in networks:
         if network.prefixlen == 0:
             return "1.1.1.1" if network.version == 4 else "2606:4700:4700::1111"
-        return str(next(network.hosts(), network.network_address))
+        return str(next(iter(network.hosts()), network.network_address))
     return None
 
 

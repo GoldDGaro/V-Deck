@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import stat
@@ -7,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from test_parsers import native_vpn
+from test_xray import sample as xray_sample
 from vdeck.logging_utils import daily_log_path
 from vdeck.service import VDeckService
 
@@ -98,6 +101,37 @@ class ImportFlowTests(unittest.IsolatedAsyncioTestCase):
                 for handler in list(service.logger.handlers):
                     service.logger.removeHandler(handler)
                     handler.close()
+
+    async def test_auto_preview_recognizes_supported_files_without_creating_profiles(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            service = VDeckService(root / "settings", PROJECT, root / "legacy", logs_root=root / "logs")
+            self.addCleanup(self._close_logger, service)
+            (root / "native.vpn").write_text(native_vpn((FIXTURES / "awg31.conf").read_text()))
+            (root / "xray.conf").write_text(json.dumps(xray_sample()))
+            for path, protocol in [
+                (FIXTURES / "wireguard.conf", "wireguard"),
+                (FIXTURES / "awg31.conf", "amneziawg"),
+                (FIXTURES / "openvpn_inline.ovpn", "openvpn"),
+                (root / "native.vpn", "amneziawg"),
+                (root / "xray.conf", "xray"),
+            ]:
+                with self.subTest(path=path):
+                    result = await service.validate_import("auto", str(path))
+                    self.assertTrue(result["success"], result)
+                    self.assertEqual(result["protocol"], protocol)
+            (root / "sub.vpn").write_bytes(base64.urlsafe_b64encode(b'{"auth_data":{},"api_config":{}}'))
+            subscription = await service.validate_import("auto", str(root / "sub.vpn"))
+            self.assertEqual(subscription["code"], "PREMIUM_IMPORT_REQUIRED")
+            (root / "bad.conf").write_text("[Interface]\nPrivateKey = bad")
+            self.assertFalse((await service.validate_import("auto", str(root / "bad.conf")))["success"])
+            self.assertEqual(service.store.list(), [])
+
+    @staticmethod
+    def _close_logger(service):
+        for handler in list(service.logger.handlers):
+            service.logger.removeHandler(handler)
+            handler.close()
 
     async def test_directory_selection_has_explicit_accessibility_code(self):
         with tempfile.TemporaryDirectory() as temporary:

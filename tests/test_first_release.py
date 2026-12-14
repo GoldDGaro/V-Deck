@@ -136,6 +136,33 @@ class FirstReleaseLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_clean(second)
         self.assertEqual(len((await self.service.get_snapshot())["connections"]), 2)
 
+    async def test_first_snapshot_after_suspend_wakes_health_check_without_a_wifi_event(self):
+        connection = await self.profile("awg-vpn")
+        self.assertTrue((await self.service.connect(connection))["success"])
+        checked = asyncio.Event()
+        backend = self.service.registry.get("amneziawg")
+
+        async def healthy(*args):
+            checked.set()
+            return {"healthy": True}
+
+        suspended = self.service.monitor._suspended_at_last_check + 90
+        with (
+            patch("vdeck.monitor._suspended_seconds", return_value=suspended),
+            patch.object(backend, "health", healthy),
+        ):
+            snapshot = await self.service.get_snapshot()
+            self.assertTrue(snapshot["runtime"]["checking_network"])
+            task = asyncio.create_task(self.service.monitor._health_loop())
+            try:
+                await asyncio.wait_for(checked.wait(), timeout=2)
+                snapshot = await self.service.get_snapshot()
+                self.assertFalse(snapshot["runtime"]["checking_network"])
+                self.assertEqual(snapshot["runtime"]["state"], "CONNECTED")
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
     async def test_hostname_uses_real_resolution_method_then_numeric_setconf(self):
         connection = await self.profile("awg-vpn")
         self.inspector.resolve_endpoint = NetworkInspector.resolve_endpoint.__get__(self.inspector)
@@ -203,8 +230,12 @@ class FirstReleaseLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["code"], "CLEANUP_PENDING")
         self.assertTrue(self.service.store.load_runtime().owned_routes)
         self.assertEqual(self.service.store.load_state().desired_state, "OFF")
-        self.assertTrue((await self.service.disconnect())["success"])
+        self.assertTrue((await self.service.disconnect(pending_cleanup_only=True))["success"])
         await self.assert_clean(connection)
+
+        self.assertTrue((await self.service.connect(connection))["success"])
+        await self.service.disconnect(pending_cleanup_only=True)
+        self.assertEqual(self.service.store.load_runtime().state, "CONNECTED")
 
     async def test_recovery_cancellation_manual_off_does_not_restart(self):
         connection = await self.profile("awg-vpn")
@@ -290,10 +321,10 @@ class FirstReleaseLifecycleTests(unittest.IsolatedAsyncioTestCase):
         process = Mock(stdout=out, stderr=err, returncode=127, wait=AsyncMock(return_value=127))
         with (
             patch.dict(os.environ, {"LD_LIBRARY_PATH": "/tmp/_MEI-decky", "LD_LIBRARY_PATH_ORIG": "/host/lib"}),
-            patch("vdeck.service.asyncio.create_subprocess_exec", AsyncMock(return_value=process)) as spawn,
+            patch("vdeck.monitor.asyncio.create_subprocess_exec", AsyncMock(return_value=process)) as spawn,
             self.assertRaises(VDeckError) as raised,
         ):
-            await self.service._watch_network_devices()
+            await self.service.monitor._watch_network_devices()
         self.assertEqual(raised.exception.code, "COMMAND_LOADER_FAILED")
         self.assertEqual(spawn.call_args.kwargs["env"]["LD_LIBRARY_PATH"], "/host/lib")
         text = daily_log_path(self.service.store.logs).read_text(encoding="utf-8")

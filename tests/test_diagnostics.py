@@ -20,8 +20,10 @@ class DiagnosticPrivacyTests(unittest.TestCase):
 class PartialDiagnosticTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_probes_return_unknown_checks(self):
         class Store:
+            probe_epoch = 0
+
             def get(self, connection_id):
-                return SimpleNamespace(id=connection_id, protocol="wireguard", last_ping_ms=None)
+                return SimpleNamespace(id=connection_id, protocol="wireguard", last_ping_ms=None, last_ping_at=None)
 
             def load_runtime(self):
                 return SimpleNamespace(
@@ -29,7 +31,7 @@ class PartialDiagnosticTests(unittest.IsolatedAsyncioTestCase):
                     firewall_active=False,
                     started_at=None,
                     interface="vdeck-12345678",
-                    state="connected",
+                    state="CONNECTED",
                 )
 
             def parsed_runtime_info(self, connection_id):

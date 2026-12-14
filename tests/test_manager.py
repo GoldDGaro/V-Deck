@@ -138,6 +138,52 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(self.manager._recovery_task, return_exceptions=True)
         self.temp.cleanup()
 
+    async def test_delayed_start_does_not_revert_rename_or_favorite(self):
+        original = self.backend.start
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed(metadata, runtime):
+            entered.set()
+            await release.wait()
+            return await original(metadata, runtime)
+
+        self.backend.start = delayed
+        task = asyncio.create_task(self.manager.start(self.first.id))
+        await asyncio.wait_for(entered.wait(), 1)
+        self.store.rename(self.first.id, "Renamed")
+        metadata = self.store.get(self.first.id)
+        metadata.favorite = True
+        self.store.update_metadata(metadata)
+        release.set()
+        result = await task
+        self.assertEqual(result["connection"]["display_name"], "Renamed")
+        self.assertTrue(self.store.get(self.first.id).favorite)
+
+    async def test_history_bounded_and_cleared_with_profile(self):
+        for _ in range(105):
+            self.store.event(self.first.id, "failed", "private text 192.0.2.1")
+        history = self.manager.snapshot()["events"]
+        self.assertEqual(len(history), 100)
+        self.assertTrue(all(e["code"] is None for e in history))
+        await self.manager.delete(self.first.id)
+        self.assertEqual(self.store.history(), [])
+
+    async def test_pending_cleanup_never_disconnects_new_session(self):
+        await self.manager.start(self.first.id)
+        runtime = self.store.load_runtime()
+        state = self.store.load_state()
+        runtime.state = "ERROR"
+        state.desired_state = "OFF"
+        self.store.save_state(state)
+        self.store.save_runtime(runtime)
+        self.assertIn("interface", self.manager.snapshot()["runtime"]["cleanup_items"])
+        await self.manager.stop(pending_cleanup_only=True)
+        self.assertEqual(self.store.load_runtime().state, "DISCONNECTED")
+        await self.manager.start(self.second.id)
+        await self.manager.stop(pending_cleanup_only=True)
+        self.assertEqual(self.store.load_runtime().connection_id, self.second.id)
+        self.assertEqual(self.store.load_runtime().state, "CONNECTED")
+
     async def test_connect_and_manual_off_desired_state(self):
         await self.manager.start(self.first.id)
         self.assertEqual(self.store.load_runtime().state, ConnectionState.CONNECTED.value)
@@ -203,6 +249,7 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(self.manager._recovery_task)
         await self.manager._recovery_task
         self.assertGreaterEqual(self.backend.starts, 2)
+        self.assertEqual([e["kind"] for e in self.store.history()], ["connected", "lost", "recovered"])
 
     async def test_idle_wireguard_with_successful_probe_does_not_recover(self):
         await self.manager.start(self.first.id)
@@ -230,6 +277,74 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.firewall.enabled)
         await self.manager.stop(manual=True)
         self.assertFalse(self.firewall.enabled)
+
+    async def test_late_failure_from_old_network_does_not_restart_healthy_session(self):
+        await self.manager.start(self.first.id)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def old_network(*args):
+            started.set()
+            await release.wait()
+            return {"healthy": False}
+
+        self.backend.health = old_network
+        stale = asyncio.create_task(self.manager.health_check())
+        await started.wait()
+        self.backend.health = AsyncMock(return_value={"healthy": True})
+        await self.manager.network_event()
+        release.set()
+        await stale
+        self.assertIsNone(self.manager._recovery_task)
+        self.assertEqual(self.manager.snapshot()["runtime"]["state"], "CONNECTED")
+
+    async def test_network_check_is_visible_only_while_the_current_session_is_being_checked(self):
+        await self.manager.start(self.first.id)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_health(*args):
+            started.set()
+            await release.wait()
+            return {"healthy": False}
+
+        self.backend.health = slow_health
+        check = asyncio.create_task(self.manager.network_event())
+        await started.wait()
+        self.assertTrue(self.manager.snapshot()["runtime"]["checking_network"])
+        await self.manager.stop(manual=True)
+        self.assertFalse(self.manager.snapshot()["runtime"]["checking_network"])
+        release.set()
+        await check
+        self.assertIsNone(self.manager._recovery_task)
+
+    async def test_retry_after_exhaustion_uses_existing_recovery_and_ignores_stale_clicks(self):
+        self.enable_boot_autoconnect()
+        self.backend.fail_start = True
+        await self.manager.initialize()
+        await self.manager._recovery_task
+        runtime = self.manager.snapshot()["runtime"]
+        self.assertEqual(runtime["error_code"], "RECOVERY_EXHAUSTED")
+        self.assertEqual(runtime["recovery_error_code"], "SYNTHETIC_FAILURE")
+        self.assertEqual((runtime["recovery_attempt"], runtime["recovery_limit"]), (2, 2))
+        exhausted_task = self.manager._recovery_task
+        await self.manager.retry_recovery(self.second.id)
+        self.assertIs(self.manager._recovery_task, exhausted_task)
+        self.backend.fail_start = False
+        await self.manager.retry_recovery(self.first.id)
+        retry = self.manager._recovery_task
+        self.assertIsNot(retry, exhausted_task)
+        await self.manager.network_event()
+        await self.manager.retry_recovery(self.first.id)
+        self.assertIs(retry, self.manager._recovery_task)
+        await retry
+        runtime = self.manager.snapshot()["runtime"]
+        self.assertEqual(runtime["state"], "CONNECTED")
+        self.assertIsNone(runtime["recovery_error_code"])
+        await self.manager.stop(manual=True)
+        await self.manager.retry_recovery(self.first.id)
+        self.assertIs(retry, self.manager._recovery_task)
+        self.assertEqual(self.manager.snapshot()["runtime"]["state"], "DISCONNECTED")
 
     async def test_delete_active_stops_first(self):
         await self.manager.start(self.first.id)

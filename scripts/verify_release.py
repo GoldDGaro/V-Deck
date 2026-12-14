@@ -76,7 +76,8 @@ def verify(path: Path) -> None:
 
         plugin = json.loads(archive.read("V-Deck/plugin.json"))
         package = json.loads(archive.read("V-Deck/package.json"))
-        if plugin.get("name") != "V-Deck" or package.get("version") != "0.2.0":
+        version = json.loads((project / "package.json").read_text(encoding="utf-8"))["version"]
+        if plugin.get("name") != "V-Deck" or package.get("version") != version:
             errors.append("plugin/package identity mismatch")
         if "root" not in plugin.get("flags", []) or "_root" in plugin.get("flags", []):
             errors.append("Decky root runtime flag is missing or disabled")
