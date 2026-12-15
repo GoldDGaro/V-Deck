@@ -1,5 +1,5 @@
 import { DialogButton, PanelSectionRow, ToggleField } from "@decky/ui";
-import { useState } from "react";
+import { useState, type Ref } from "react";
 import { favoriteConnection, connect, disconnect, retryRecovery } from "./api";
 import { t, rpcErrorMessage, type TranslationKey, type Language } from "./i18n";
 import {
@@ -27,6 +27,7 @@ function statusKey(status: string): TranslationKey {
 
 export function ConnectionCard({
   connection,
+  diagnosticsRef,
   runtime,
   desiredState,
   killSwitch,
@@ -37,6 +38,7 @@ export function ConnectionCard({
   run,
 }: {
   connection: Connection;
+  diagnosticsRef?: Ref<HTMLDivElement>;
   runtime: Runtime;
   killSwitch: boolean;
   desiredState: Settings["desired_state"];
@@ -48,14 +50,14 @@ export function ConnectionCard({
 }) {
   const [expanded, setExpanded] = useState(false);
   const ru = language === "ru";
-  const recovering = runtime.state === "RECOVERING";
+  const status = connectionStatus(connection, runtime);
+  const recovering = status === "RECOVERING";
   const exhausted =
-    runtime.state === "ERROR" && runtime.error_code === "RECOVERY_EXHAUSTED";
+    status === "ERROR" && runtime.error_code === "RECOVERY_EXHAUSTED";
   const causeCode = runtime.recovery_error_code;
   const causeDetail = causeCode
-    ? rpcErrorMessage(language, causeCode, causeCode)
+    ? rpcErrorMessage(language, causeCode, t(language, "error"))
     : "";
-  const status = connectionStatus(connection, runtime);
   const onThisProfile = runtime.connection_id === connection.id;
   const active = onThisProfile && status === "CONNECTED";
   const checking = active && runtime.checking_network;
@@ -175,7 +177,6 @@ export function ConnectionCard({
         {showRecovery && causeCode ? (
           <div style={{ overflowWrap: "anywhere" }}>
             {t(language, "lastFailure")} · {causeDetail}
-            {causeDetail !== causeCode ? ` (${causeCode})` : ""}
           </div>
         ) : null}
         {showRecovery && exhausted ? (
@@ -198,7 +199,7 @@ export function ConnectionCard({
               overflowWrap: "anywhere",
             }}
           >
-            {t(language, "migrationFailed")}: {connection.import_error}
+            {t(language, "migrationFailed")}. {t(language, "importAgain")}
           </div>
         ) : null}
         <ToggleField
@@ -222,6 +223,8 @@ export function ConnectionCard({
           }}
         >
           <DialogButton
+            ref={diagnosticsRef}
+            preferredFocus={Boolean(diagnosticsRef)}
             style={actionStyle}
             onClick={() => onManage("diagnostics")}
           >

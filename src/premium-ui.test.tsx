@@ -32,6 +32,7 @@ vi.mock("@decky/api", () => ({
   openFilePicker: mocks.picker,
 }));
 vi.mock("@decky/ui", () => ({
+  Focusable: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   TextField: () => null,
   ButtonItem: ({ children, disabled, onClick }: ButtonItemProps) => (
     <button

@@ -5,6 +5,31 @@ const translations = {
     title: "V-Deck",
     addVpn: "Add VPN",
     settings: "Settings",
+    updates: "Updates",
+    prereleases: "Include pre-releases",
+    checkUpdates: "Check for updates",
+    checkingUpdates: "Checking GitHub…",
+    noUpdates: "No new versions found.",
+    noStableUpdates: "No new stable versions found.",
+    updateAvailable: "Available",
+    updatePreview: "Pre-release",
+    updateTo: "Update to",
+    updatePreparing: "Downloading and verifying the ZIP…",
+    updateConfirm: "Confirm in Decky. If you cancel, you can try again here.",
+    updateRetry: "Retry installation",
+    updateInstaller:
+      "The Decky installer is unavailable. Install the ZIP from GitHub manually in Decky → Developer.",
+    updateVPN:
+      "Turn off the VPN before installing. Wait for the network to be restored.",
+    updateNetwork:
+      "Could not reach GitHub. Check your connection and try again.",
+    updateInvalid: "Could not verify this release. Installation stopped.",
+    updateChanged: "The release changed. Check for updates again.",
+    updateStorage: "Could not save the ZIP. Check available storage.",
+    updateBusy:
+      "An update operation is already in progress. Try again shortly.",
+    updateLimit: "GitHub request limit reached. Try again later.",
+    updateFailed: "Could not complete the update. Check for updates again.",
     back: "Back",
     cancel: "Cancel",
     save: "Save",
@@ -32,6 +57,21 @@ const translations = {
     reportSaved: "Diagnostic report saved",
     autoConnect: "Auto-connect",
     killSwitch: "Kill Switch",
+    enableKillSwitch: "Enable Kill Switch",
+    notificationMode: "Decky notifications",
+    notificationsErrors: "Errors only",
+    notificationsAll: "All",
+    notificationsOff: "Off",
+    resetError: "Clear error",
+    errorCode: "Error code",
+    importAgain: "Check your file and import the profile again.",
+    checkCredentials: "Check the login details and import the profile again.",
+    retryNetwork: "Check Wi-Fi and try again.",
+    retryLater: "Wait a moment and try again.",
+    retryDiagnostics: "Try again. If it still fails, open Diagnostics.",
+    dnsSetupFailed: "Could not configure DNS for the VPN",
+    serverTimeout: "The VPN server did not respond",
+    pluginUnavailable: "Could not reach V-Deck",
     language: "Language",
     automatic: "Automatic",
     russian: "Русский",
@@ -105,6 +145,33 @@ const translations = {
     title: "V-Deck",
     addVpn: "Добавить VPN",
     settings: "Настройки",
+    updates: "Обновления",
+    prereleases: "Предварительные версии",
+    checkUpdates: "Проверить обновления",
+    checkingUpdates: "Проверяем GitHub…",
+    noUpdates: "Новых версий нет.",
+    noStableUpdates: "Новых стабильных версий нет.",
+    updateAvailable: "Доступна версия",
+    updatePreview: "Предварительная версия",
+    updateTo: "Обновить до",
+    updatePreparing: "Скачиваем и проверяем ZIP…",
+    updateConfirm:
+      "Подтвердите установку в Decky. Если отменили, можно повторить.",
+    updateRetry: "Повторить установку",
+    updateInstaller:
+      "Установщик Decky недоступен. Установите ZIP с GitHub вручную через Decky → Developer.",
+    updateVPN:
+      "Перед установкой выключите VPN и дождитесь восстановления сети.",
+    updateNetwork:
+      "Нет связи с GitHub. Проверьте интернет и повторите попытку.",
+    updateInvalid:
+      "Не удалось проверить файлы обновления. Установка остановлена.",
+    updateChanged: "Релиз изменился. Проверьте обновления ещё раз.",
+    updateStorage:
+      "Не удалось сохранить ZIP. Проверьте свободное место на диске.",
+    updateBusy: "Обновление уже выполняется. Повторите попытку чуть позже.",
+    updateLimit: "Достигнут лимит запросов к GitHub. Попробуйте позже.",
+    updateFailed: "Произошла ошибка. Проверьте обновления ещё раз.",
     back: "Назад",
     cancel: "Отмена",
     save: "Сохранить",
@@ -133,13 +200,30 @@ const translations = {
     reportSaved: "Диагностический отчёт сохранён",
     autoConnect: "Автоподключение",
     killSwitch: "Kill Switch",
+    enableKillSwitch: "Включить Kill Switch",
+    notificationMode: "Уведомления Decky",
+    notificationsErrors: "Только ошибки",
+    notificationsAll: "Все",
+    notificationsOff: "Выключены",
+    resetError: "Сбросить ошибку",
+    errorCode: "Код ошибки",
+    importAgain: "Проверьте файл и импортируйте профиль заново.",
+    checkCredentials:
+      "Проверьте данные для входа и импортируйте профиль заново.",
+    retryNetwork: "Проверьте Wi-Fi и повторите попытку.",
+    retryLater: "Подождите немного и повторите попытку.",
+    retryDiagnostics:
+      "Повторите попытку. Если ошибка останется, откройте диагностику.",
+    dnsSetupFailed: "Не удалось настроить DNS для VPN",
+    serverTimeout: "Сервер VPN не ответил",
+    pluginUnavailable: "Нет связи с V-Deck",
     language: "Язык",
     automatic: "Автоматически",
     russian: "Русский",
     english: "English",
     killWarning:
       "Если уже установленное VPN-соединение неожиданно пропадёт, прямой интернет останется заблокирован до восстановления VPN или ручного выключения.",
-    deleteConfirm: "Удалить подключение и сохранённые credentials?",
+    deleteConfirm: "Удалить подключение и сохранённые данные для входа?",
     disconnected: "Отключено",
     connecting: "Подключение…",
     connected: "Подключено",
@@ -198,7 +282,7 @@ const translations = {
     invalidConfig: "Конфигурация VPN некорректна или не поддерживается",
     credentialsRequired: "Требуются учётные данные VPN",
     authenticationFailed: "Ошибка аутентификации VPN",
-    handshakeTimeout: "VPN-сервер не завершил handshake",
+    handshakeTimeout: "Сервер VPN не подтвердил подключение",
     operationInProgress: "Другая VPN-операция ещё выполняется",
     networkSetupFailed: "Не удалось настроить сеть VPN",
     copiedPath: "Сохранено в",
@@ -212,6 +296,13 @@ export function t(language: Language, key: TranslationKey): string {
 }
 
 const stableErrorKeys: Record<string, TranslationKey> = {
+  UPDATE_NETWORK: "updateNetwork",
+  UPDATE_INVALID: "updateInvalid",
+  UPDATE_CHANGED: "updateChanged",
+  UPDATE_STORAGE: "updateStorage",
+  UPDATE_VPN_ACTIVE: "updateVPN",
+  UPDATE_BUSY: "updateBusy",
+  UPDATE_RATE_LIMIT: "updateLimit",
   TUNNEL_MTU_UNSUPPORTED: "networkSetupFailed",
   XRAY_CONFIG_UNSUPPORTED: "invalidConfig",
   XRAY_TRAFFIC_UNCONFIRMED: "networkSetupFailed",
@@ -227,6 +318,15 @@ const stableErrorKeys: Record<string, TranslationKey> = {
   OPENVPN_AUTH_FAILED: "authenticationFailed",
   PASSPHRASE_INVALID: "authenticationFailed",
   HANDSHAKE_TIMEOUT: "handshakeTimeout",
+  OPENVPN_CONNECT_TIMEOUT: "serverTimeout",
+  DNS_APPLY_FAILED: "dnsSetupFailed",
+  DNS_VERIFY_FAILED: "dnsSetupFailed",
+  DNS_COMMAND_FAILED: "dnsSetupFailed",
+  ENDPOINT_RESOLVE_TIMEOUT: "endpointUnresolved",
+  START_FAILED: "error",
+  BACKEND_NOT_CONNECTED: "error",
+  OPERATION_RPC_FAILED: "pluginUnavailable",
+  RECOVERY_EXHAUSTED: "recoveryStopped",
   OPERATION_IN_PROGRESS: "operationInProgress",
   DNS_UNAVAILABLE: "networkSetupFailed",
   ENDPOINT_RESOLVE_FAILED: "endpointUnresolved",
@@ -253,6 +353,34 @@ export function rpcErrorMessage(
     key = "invalidConfig";
   }
   return key ? t(language, key) : fallback || t(language, "genericError");
+}
+
+// Keep transport details, raw backend messages and error codes out of the
+// regular VPN controls. Diagnostics still includes the codes for support.
+export function panelErrorMessage(language: Language, code: string): string {
+  const detail = rpcErrorMessage(language, code);
+  if (code.startsWith("UPDATE_") || code === "CLEANUP_PENDING") return detail;
+  const reason = stableErrorKeys[code];
+  let action: TranslationKey = "retryDiagnostics";
+  if (reason === "credentialsRequired" || reason === "authenticationFailed")
+    action = "checkCredentials";
+  else if (detail === t(language, "invalidConfig")) action = "importAgain";
+  else if (reason === "recoveryStopped") action = "recoveryHelp";
+  else if (reason === "operationInProgress" || reason === "pluginUnavailable")
+    action = "retryLater";
+  else if (
+    [
+      "dnsSetupFailed",
+      "dnsProbeFailed",
+      "serverTimeout",
+      "handshakeTimeout",
+      "endpointUnresolved",
+      "trafficUnconfirmed",
+      "networkSetupFailed",
+    ].includes(reason ?? "")
+  )
+    action = "retryNetwork";
+  return `${detail}. ${t(language, action)}`;
 }
 
 export function displayRpcError(

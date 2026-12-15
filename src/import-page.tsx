@@ -17,7 +17,8 @@ import {
 } from "./import-flow";
 import { importErrorCode, importErrorKind, logImport } from "./import-log";
 import { ImportDebugLog } from "./import-debug-log";
-import { cardStyle, panelStyle, PanelAlert } from "./panel-ui";
+import { BackPanel } from "./back-panel";
+import { cardStyle, PanelAlert } from "./panel-ui";
 import { protocolLabel } from "./model";
 import type {
   Protocol,
@@ -291,7 +292,7 @@ export function ImportPage({
   );
   if (!validation) {
     return (
-      <div style={panelStyle}>
+      <BackPanel language={language} busy={busy} onBack={onBack}>
         <PanelSection title={t(language, "addVpn")}>
           {errorView}
           <PanelSectionRow>
@@ -332,12 +333,20 @@ export function ImportPage({
           </PanelSectionRow>
           <ImportDebugLog language={language} />
         </PanelSection>
-      </div>
+      </BackPanel>
     );
   }
 
+  const cancel = () => {
+    if (committedId) return onBack();
+    setValidation(null);
+    setError("");
+    setPassword("");
+    setPassphrase("");
+    setUsername("");
+  };
   return (
-    <div style={panelStyle}>
+    <BackPanel language={language} busy={busy} onBack={cancel}>
       <PanelSection
         title={`${t(language, "import")} · ${protocolLabel(protocol)}`}
       >
@@ -407,12 +416,12 @@ export function ImportPage({
               : null}
         </PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy} onClick={onBack}>
+          <ButtonItem layout="below" disabled={busy} onClick={cancel}>
             {t(language, "cancel")}
           </ButtonItem>
         </PanelSectionRow>
         <ImportDebugLog language={language} />
       </PanelSection>
-    </div>
+    </BackPanel>
   );
 }

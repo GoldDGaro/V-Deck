@@ -1,13 +1,15 @@
 import {
   ButtonItem,
-  DialogButton,
+  DropdownItem,
   PanelSection,
   PanelSectionRow,
   ToggleField,
 } from "@decky/ui";
+import { useState } from "react";
 import { updateSettings } from "./api";
+import { BackPanel } from "./back-panel";
 import { t, type Language } from "./i18n";
-import { cardStyle, panelStyle, PanelAlert } from "./panel-ui";
+import { cardStyle, PanelAlert } from "./panel-ui";
 import type { Settings } from "./types";
 import type { RunOperation } from "./use-panel-state";
 
@@ -17,6 +19,7 @@ export function SettingsPage({
   busy,
   notice,
   run,
+  onUpdates,
   onBack,
 }: {
   settings: Settings;
@@ -24,52 +27,72 @@ export function SettingsPage({
   busy: boolean;
   notice: string;
   run: RunOperation;
+  onUpdates: () => void;
   onBack: () => void;
 }) {
-  const saveSettings = (
-    autoConnect: boolean,
-    killSwitch: boolean,
-    nextLanguage: string,
-    warningSeen: boolean,
-    notifications = settings.notifications ?? "errors",
-  ) =>
-    run(() =>
-      updateSettings(
-        autoConnect,
-        killSwitch,
-        nextLanguage,
-        warningSeen,
-        notifications,
-      ),
-    );
-  const requestKillSwitch = (enabled: boolean) => {
-    if (enabled && !settings.kill_switch_warning_seen) {
-      return;
-    }
-    void saveSettings(
-      settings.auto_connect,
-      enabled,
-      settings.language,
-      settings.kill_switch_warning_seen,
+  const [confirmKillSwitch, setConfirmKillSwitch] = useState(false);
+  const save = (changes: Partial<Settings>, after?: () => void) => {
+    const next = { ...settings, ...changes };
+    return run(
+      () =>
+        updateSettings(
+          next.auto_connect,
+          next.kill_switch,
+          next.language,
+          next.kill_switch_warning_seen,
+          next.notifications ?? "errors",
+        ),
+      after,
     );
   };
+
+  if (confirmKillSwitch && !settings.kill_switch_warning_seen) {
+    const cancel = () => setConfirmKillSwitch(false);
+    return (
+      <BackPanel language={language} busy={busy} onBack={cancel}>
+        <PanelSection title={t(language, "killSwitch")}>
+          <PanelAlert message={notice} />
+          <PanelSectionRow>
+            <div style={cardStyle}>{t(language, "killWarning")}</div>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={busy}
+              onClick={() =>
+                void save(
+                  { kill_switch: true, kill_switch_warning_seen: true },
+                  cancel,
+                )
+              }
+            >
+              {t(language, "enableKillSwitch")}
+            </ButtonItem>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={busy} onClick={cancel}>
+              {t(language, "cancel")}
+            </ButtonItem>
+          </PanelSectionRow>
+        </PanelSection>
+      </BackPanel>
+    );
+  }
   return (
-    <div style={panelStyle}>
+    <BackPanel language={language} busy={busy} onBack={onBack}>
       <PanelSection title={t(language, "settings")}>
         <PanelAlert message={notice} />
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy} onClick={onUpdates}>
+            {t(language, "updates")}
+          </ButtonItem>
+        </PanelSectionRow>
         <PanelSectionRow>
           <ToggleField
             disabled={busy}
             label={t(language, "autoConnect")}
             checked={settings.auto_connect}
-            onChange={(value) =>
-              void saveSettings(
-                value,
-                settings.kill_switch,
-                settings.language,
-                settings.kill_switch_warning_seen,
-              )
-            }
+            onChange={(value) => void save({ auto_connect: value })}
           />
         </PanelSectionRow>
         <PanelSectionRow>
@@ -77,94 +100,47 @@ export function SettingsPage({
             disabled={busy}
             label={t(language, "killSwitch")}
             checked={settings.kill_switch}
-            onChange={requestKillSwitch}
+            onChange={(value) => {
+              if (value && !settings.kill_switch_warning_seen)
+                setConfirmKillSwitch(true);
+              else void save({ kill_switch: value });
+            }}
           />
         </PanelSectionRow>
-        {!settings.kill_switch_warning_seen ? (
-          <PanelSectionRow>
-            <div style={cardStyle}>
-              <div style={{ marginBottom: 8 }}>
-                {t(language, "killWarning")}
-              </div>
-              <DialogButton
-                disabled={busy}
-                onClick={() =>
-                  void saveSettings(
-                    settings.auto_connect,
-                    true,
-                    settings.language,
-                    true,
-                  )
-                }
-              >
-                {t(language, "confirm")}
-              </DialogButton>
-            </div>
-          </PanelSectionRow>
-        ) : null}
         <PanelSectionRow>
-          <strong>
-            {language === "ru" ? "Уведомления Decky" : "Decky notifications"}
-          </strong>
+          <DropdownItem
+            label={t(language, "notificationMode")}
+            layout="below"
+            disabled={busy}
+            selectedOption={settings.notifications ?? "errors"}
+            rgOptions={[
+              { data: "errors", label: t(language, "notificationsErrors") },
+              { data: "all", label: t(language, "notificationsAll") },
+              { data: "off", label: t(language, "notificationsOff") },
+            ]}
+            onChange={({ data }) => void save({ notifications: data })}
+          />
         </PanelSectionRow>
-        {(["errors", "all", "off"] as const).map((mode) => (
-          <PanelSectionRow key={mode}>
-            <ButtonItem
-              layout="below"
-              disabled={busy}
-              onClick={() =>
-                void saveSettings(
-                  settings.auto_connect,
-                  settings.kill_switch,
-                  settings.language,
-                  settings.kill_switch_warning_seen,
-                  mode,
-                )
-              }
-            >
-              {
-                (language === "ru"
-                  ? { all: "Все", errors: "Только ошибки", off: "Выключены" }
-                  : { all: "All", errors: "Errors only", off: "Off" })[mode]
-              }
-              {(settings.notifications ?? "errors") === mode ? " ✓" : ""}
-            </ButtonItem>
-          </PanelSectionRow>
-        ))}
         <PanelSectionRow>
-          <div style={{ ...cardStyle, fontWeight: 600 }}>
-            {t(language, "language")}
-          </div>
+          <DropdownItem
+            label={t(language, "language")}
+            layout="below"
+            disabled={busy}
+            selectedOption={settings.language}
+            rgOptions={[
+              { data: "automatic", label: t(language, "automatic") },
+              { data: "ru", label: t(language, "russian") },
+              { data: "en", label: t(language, "english") },
+            ]}
+            onChange={({ data }) => void save({ language: data })}
+          />
         </PanelSectionRow>
-        {(["automatic", "ru", "en"] as const).map((value) => (
-          <PanelSectionRow key={value}>
-            <ButtonItem
-              layout="below"
-              disabled={busy}
-              onClick={() =>
-                void saveSettings(
-                  settings.auto_connect,
-                  settings.kill_switch,
-                  value,
-                  settings.kill_switch_warning_seen,
-                )
-              }
-            >
-              {value === "automatic"
-                ? t(language, "automatic")
-                : value === "ru"
-                  ? t(language, "russian")
-                  : t(language, "english")}
-              {settings.language === value ? " ✓" : ""}
-            </ButtonItem>
-          </PanelSectionRow>
-        ))}
         <PanelSectionRow>
-          <ButtonItem layout="below" onClick={onBack}>
+          <ButtonItem layout="below" disabled={busy} onClick={onBack}>
             {t(language, "back")}
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
-    </div>
+    </BackPanel>
   );
 }

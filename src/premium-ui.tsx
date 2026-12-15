@@ -14,6 +14,7 @@ import {
   premiumSelect,
   premiumSubscriptions,
 } from "./api";
+import { BackPanel } from "./back-panel";
 import { pickerRpcPaths } from "./import-flow";
 import type { PremiumResponse, PremiumSubscription } from "./types";
 
@@ -106,7 +107,11 @@ export function PremiumPage({
         .includes(query.trim().toLowerCase()),
     )
     .sort((a, b) => Number(favorite(b.code)) - Number(favorite(a.code)));
-  return (
+  const back = () => {
+    if (confirm) setConfirm(null);
+    else onBack();
+  };
+  const content = (
     <PanelSection title="Amnezia Premium">
       {busy && (
         <PanelSectionRow>
@@ -363,10 +368,15 @@ export function PremiumPage({
         </>
       )}
       <PanelSectionRow>
-        <ButtonItem layout="below" disabled={busy} onClick={onBack}>
+        <ButtonItem layout="below" disabled={busy} onClick={back}>
           {ru ? "Назад" : "Back"}
         </ButtonItem>
       </PanelSectionRow>
     </PanelSection>
+  );
+  return (
+    <BackPanel language={language} busy={busy} onBack={back}>
+      {content}
+    </BackPanel>
   );
 }

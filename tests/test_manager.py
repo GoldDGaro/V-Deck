@@ -168,6 +168,106 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.delete(self.first.id)
         self.assertEqual(self.store.history(), [])
 
+    async def test_event_listener_receives_committed_sanitized_events_in_order(self):
+        observed = []
+
+        def receive(event):
+            observed.append((event, self.store.history()[-1]))
+
+        self.store.on_event = receive
+        self.store.event(None, "failed")
+        self.store.event(self.first.id, "failed", "PrivateKey=secret")
+        await self.manager.start(self.first.id)
+        await self.manager.stop()
+        self.assertEqual([event["kind"] for event, _ in observed], ["failed", "connected", "disconnected"])
+        self.assertIsNone(observed[0][0]["code"])
+        self.assertEqual(len({event["id"] for event, _ in observed}), 3)
+        for event, committed in observed:
+            self.assertEqual(event, committed)
+
+    async def test_broken_event_listener_cannot_interrupt_connection(self):
+        def broken(event):
+            raise RuntimeError("panel unavailable")
+
+        self.store.on_event = broken
+        await self.manager.start(self.first.id)
+        self.assertTrue(self.backend.connected)
+        self.assertEqual(self.store.history()[-1]["kind"], "connected")
+
+    async def test_clean_failure_can_be_acknowledged_without_network_side_effects(self):
+        self.backend.fail_start = True
+        with self.assertRaises(VDeckError):
+            await self.manager.start(self.first.id)
+        journal = self.store.runtime / "dns-ownership.json"
+        self.assertTrue(self.manager.snapshot()["runtime"]["can_reset_error"])
+        for raw in ("invalid", "[]", '{"backend":"resolved"}'):
+            journal.write_text(raw)
+            snapshot = self.manager.snapshot()["runtime"]
+            self.assertEqual(snapshot["cleanup_items"], ["dns"])
+            self.assertFalse(snapshot["can_reset_error"])
+        journal.write_text("{}")
+        snapshot = self.manager.snapshot()["runtime"]
+        self.assertEqual(snapshot["cleanup_items"], [])
+        self.assertTrue(snapshot["can_reset_error"])
+        effects = self.backend.stops, self.firewall.disable_calls
+        await self.manager.stop(pending_cleanup_only=True)
+        self.assertEqual((self.backend.stops, self.firewall.disable_calls), effects)
+        snapshot = self.manager.snapshot()["runtime"]
+        self.assertEqual(snapshot["state"], "DISCONNECTED")
+        self.assertIsNone(snapshot["connection_id"])
+        self.assertIsNone(snapshot["error_code"])
+        self.assertFalse(snapshot["can_reset_error"])
+        self.assertEqual([event["kind"] for event in self.store.history()], ["failed"])
+
+    async def test_failed_rollback_without_visible_resources_still_requires_verification(self):
+        self.backend.fail_start = True
+        self.backend.cleanup = AsyncMock(side_effect=VDeckError("VERIFY_FAILED", "cleanup uncertain"))
+        with self.assertRaisesRegex(VDeckError, "Synthetic start failure"):
+            await self.manager.start(self.first.id)
+        snapshot = self.manager.snapshot()["runtime"]
+        self.assertFalse(snapshot["can_reset_error"])
+        self.assertEqual(snapshot["cleanup_items"], ["verify"])
+        await self.manager.stop(pending_cleanup_only=True)
+        self.assertEqual(self.backend.stops, 1)
+        self.assertEqual(self.store.load_runtime().state, "DISCONNECTED")
+
+    async def test_update_disconnect_requires_exact_session_under_lock(self):
+        await self.manager.start(self.first.id)
+        session = (self.first.id, self.store.load_runtime().started_at)
+        async with self.manager.lock:
+            requested = asyncio.create_task(self.manager.stop(expected_session=session))
+            await asyncio.sleep(0)
+            current = self.store.load_runtime()
+            current.started_at = "new-session"
+            self.store.save_runtime(current)
+        revision = self.manager.network_revision
+        with self.assertRaises(VDeckError) as changed:
+            await requested
+        self.assertEqual(changed.exception.code, "UPDATE_SESSION_CHANGED")
+        with self.assertRaises(VDeckError):
+            await self.manager.stop(expected_session=(self.second.id, "new-session"))
+        self.assertEqual(self.manager.network_revision, revision)
+        self.assertTrue(self.backend.connected)
+        await self.manager.stop(expected_session=(self.first.id, "new-session"))
+        self.assertEqual(self.manager.network_revision, revision + 1)
+        self.assertFalse(self.backend.connected)
+        self.assertEqual(self.store.load_state().desired_state, "OFF")
+
+    async def test_stale_update_and_cleanup_clicks_cannot_cancel_recovery(self):
+        self.enable_boot_autoconnect()
+        self.manager.recovery_delays = (60,)
+        await self.manager.initialize()
+        revision = self.manager.network_revision
+        with self.assertRaises(VDeckError) as changed:
+            await self.manager.stop(expected_session=(self.first.id, "old-session"))
+        self.assertEqual(changed.exception.code, "UPDATE_SESSION_CHANGED")
+        await self.manager.stop(pending_cleanup_only=True)
+        await asyncio.sleep(0)
+        self.assertEqual(self.manager.network_revision, revision)
+        self.assertFalse(self.manager._recovery_task.done())
+        self.assertEqual(self.store.load_runtime().state, "RECOVERING")
+        self.assertEqual(self.store.load_state().desired_state, "ON")
+
     async def test_pending_cleanup_never_disconnects_new_session(self):
         await self.manager.start(self.first.id)
         runtime = self.store.load_runtime()
@@ -274,6 +374,10 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         await self.manager._recovery_task
         self.assertEqual(self.store.load_runtime().state, ConnectionState.ERROR.value)
         self.assertEqual(self.store.load_state().desired_state, DesiredState.ON.value)
+        self.assertTrue(self.firewall.enabled)
+        self.assertFalse(self.manager.snapshot()["runtime"]["can_reset_error"])
+        await self.manager.stop(pending_cleanup_only=True)
+        self.assertEqual(self.store.load_runtime().error_code, "RECOVERY_EXHAUSTED")
         self.assertTrue(self.firewall.enabled)
         await self.manager.stop(manual=True)
         self.assertFalse(self.firewall.enabled)
@@ -397,7 +501,20 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         await restarted.initialize()
         self.assertIsNone(restarted._recovery_task)
         self.assertEqual(self.backend.starts, 1)
-        self.assertEqual(self.store.load_state().desired_state, DesiredState.ON.value)
+        self.assertEqual(self.store.load_state().desired_state, DesiredState.OFF.value)
+        self.assertIsNone(self.store.load_state().active_connection_id)
+        self.assertEqual(self.store.load_state().last_active_connection_id, self.first.id)
+
+    async def test_cold_boot_without_runtime_clears_stale_active_intent(self):
+        state = self.store.load_state()
+        state.desired_state = "ON"
+        state.active_connection_id = state.last_active_connection_id = self.first.id
+        self.store.save_state(state)
+        await self.manager.initialize()
+        self.assertIsNone(self.manager._recovery_task)
+        self.assertEqual(self.store.load_state().desired_state, "OFF")
+        self.assertIsNone(self.store.load_state().active_connection_id)
+        self.assertEqual(self.store.load_state().last_active_connection_id, self.first.id)
 
     async def test_manual_off_before_reboot_wins_over_auto_connect(self):
         self.store.current_boot_id = lambda: "boot-a"

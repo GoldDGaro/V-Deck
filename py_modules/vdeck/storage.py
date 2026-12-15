@@ -10,6 +10,7 @@ import re
 import shutil
 import tempfile
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -51,6 +52,7 @@ class VDeckStore:
         self.runtime = runtime_root or root / "runtime"
         self.logs = logs_root or root / "logs"
         self.logger = logger
+        self.on_event: Callable[[dict[str, Any]], None] | None = None
         self.reports = root / "reports"
         for directory in (root, self.configs, self.state_dir, self.runtime, self.logs, self.reports):
             secure_mkdir(directory)
@@ -94,6 +96,15 @@ class VDeckStore:
         except Exception:
             if self.logger:
                 self.logger.warning("Unable to record connection event")
+            return
+        # Deliver the same sanitized event after it is visible in snapshots.
+        # Decky may already be shutting down. A UI failure must never undo a VPN operation.
+        if self.on_event:
+            try:
+                self.on_event(item.copy())
+            except Exception:
+                if self.logger:
+                    self.logger.warning("Unable to notify the panel of a connection event")
 
     def load_state(self) -> PersistentState:
         raw = read_json(self.state_path, {})

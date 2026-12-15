@@ -24,6 +24,19 @@ from .security import sanitize
 NM = "org.freedesktop.NetworkManager"
 
 
+def read_dns_journal(path: Path) -> dict[str, Any]:
+    """An empty object means DNS was successfully restored."""
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(value, dict):
+            raise ValueError("Invalid journal")
+        return value
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as exc:
+        raise VDeckError("DNS_JOURNAL_UNREADABLE", "DNS cleanup journal is unreadable") from exc
+
+
 class DnsManager:
     def __init__(self, runner: CommandRunner, journal: Path | None = None):
         self.runner = runner
@@ -33,17 +46,7 @@ class DnsManager:
         self.resolv_conf = Path("/etc/resolv.conf")
 
     def _load(self) -> dict[str, Any]:
-        if not self.journal:
-            return self._owned
-        try:
-            value = json.loads(self.journal.read_text(encoding="utf-8"))
-            if not isinstance(value, dict):
-                raise ValueError("Invalid journal")
-            return value
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError) as exc:
-            raise VDeckError("DNS_JOURNAL_UNREADABLE", "DNS cleanup journal is unreadable") from exc
+        return read_dns_journal(self.journal) if self.journal else self._owned
 
     def _save(self, value: dict[str, Any]) -> None:
         if self.journal:

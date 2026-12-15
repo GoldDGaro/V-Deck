@@ -1,17 +1,21 @@
 import {
   ButtonItem,
+  Focusable,
+  NavEntryPositionPreferences,
   PanelSection,
   PanelSectionRow,
   TextField,
 } from "@decky/ui";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { BackPanel } from "./back-panel";
 import { deleteConnection, disconnect, renameConnection } from "./api";
-import { displayRpcError, t } from "./i18n";
+import { panelErrorMessage, t } from "./i18n";
 import { sortConnections, truncateName } from "./model";
 import { cardStyle, panelStyle, PanelAlert } from "./panel-ui";
 import { ImportDebugLog } from "./import-debug-log";
 import { ImportPage } from "./import-page";
 import { SettingsPage } from "./settings-page";
+import { UpdatesPage, isUpdateIdle } from "./updates-page";
 import { DiagnosticsPage } from "./diagnostics-page";
 import { ConnectionCard } from "./connection-card";
 import { PremiumPage } from "./premium-ui";
@@ -22,6 +26,7 @@ type Page =
   | "import"
   | "premium"
   | "settings"
+  | "updates"
   | "diagnostics"
   | "rename"
   | "delete";
@@ -39,9 +44,24 @@ export function VDeckContent() {
   const [page, setPage] = useState<Page>("main");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [name, setName] = useState("");
-  const navigate = (page: Page) => {
+  const [premiumParent, setPremiumParent] = useState<"main" | "import">("main");
+  const returnTarget = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (page !== "main" || !selectedId) return;
+    // Wait until Steam's focus tree has registered the remounted buttons.
+    const frame = requestAnimationFrame(() => {
+      const target = returnTarget.current;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView?.({ block: "nearest" });
+      setSelectedId(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [page, selectedId]);
+  const navigate = (next: Page) => {
+    if (next === "premium")
+      setPremiumParent(page === "import" ? "import" : "main");
     setError("");
-    setPage(page);
+    setPage(next);
   };
   const [premiumFile, setPremiumFile] = useState<[string, string]>();
   const back = () => navigate("main");
@@ -63,11 +83,15 @@ export function VDeckContent() {
   const statusWarning = statusUnavailable
     ? t(language, "statusUnavailable")
     : "";
-  const runtimeError =
+  const runtimeCode =
     runtime.error_code && !recoveryOnCard && !statusUnavailable
-      ? displayRpcError(language, { code: runtime.error_code })
+      ? runtime.error_code
       : "";
-  const visibleError = [statusWarning, error || runtimeError]
+  const issue = error || runtimeCode;
+  const visibleError = [
+    statusWarning,
+    issue && panelErrorMessage(language, issue),
+  ]
     .filter(Boolean)
     .join("\n");
 
@@ -97,7 +121,33 @@ export function VDeckContent() {
         notice={visibleError}
         busy={busy}
         run={run}
+        onUpdates={() => navigate("updates")}
         onBack={back}
+      />
+    );
+  if (page === "updates")
+    return (
+      <UpdatesPage
+        key={`${snapshot.version}/${!!snapshot.settings.update_prereleases}`}
+        version={snapshot.version}
+        prereleases={snapshot.settings.update_prereleases ?? false}
+        disconnected={!statusUnavailable && isUpdateIdle(snapshot)}
+        connectedId={
+          !statusUnavailable &&
+          runtime.state === "CONNECTED" &&
+          !runtime.checking_network &&
+          snapshot.settings.desired_state === "ON" &&
+          runtime.started_at
+            ? (runtime.connection_id ?? undefined)
+            : undefined
+        }
+        startedAt={runtime.started_at ?? undefined}
+        refresh={refresh}
+        language={language}
+        notice={visibleError}
+        busy={busy}
+        run={run}
+        onBack={() => navigate("settings")}
       />
     );
   if (page === "diagnostics" && selected)
@@ -113,6 +163,13 @@ export function VDeckContent() {
           statusUnavailable,
         ].join("/")}
         connection={selected}
+        codes={
+          runtime.connection_id === selected.id
+            ? [runtime.error_code, runtime.recovery_error_code].filter(
+                (code): code is string => !!code,
+              )
+            : []
+        }
         language={language}
         notice={visibleError}
         onBack={back}
@@ -120,25 +177,23 @@ export function VDeckContent() {
     );
   if (page === "premium") {
     return (
-      <div style={panelStyle}>
-        <PremiumPage
-          initialFile={premiumFile}
-          initialId={selected?.premium_id}
-          disconnected={runtime.state === "DISCONNECTED" && !statusUnavailable}
-          language={language}
-          onBack={back}
-          onImported={async () => {
-            await refresh();
-            setPage("main");
-          }}
-        />
-      </div>
+      <PremiumPage
+        initialFile={premiumFile}
+        initialId={selected?.premium_id}
+        disconnected={runtime.state === "DISCONNECTED" && !statusUnavailable}
+        language={language}
+        onBack={() => navigate(premiumParent)}
+        onImported={async () => {
+          await refresh();
+          setPage("main");
+        }}
+      />
     );
   }
 
   if (page === "rename" && selected) {
     return (
-      <div style={panelStyle}>
+      <BackPanel language={language} busy={busy} onBack={back}>
         <PanelSection title={t(language, "rename")}>
           {errorView}
           <PanelSectionRow>
@@ -160,18 +215,18 @@ export function VDeckContent() {
             </ButtonItem>
           </PanelSectionRow>
           <PanelSectionRow>
-            <ButtonItem layout="below" onClick={back}>
+            <ButtonItem layout="below" disabled={busy} onClick={back}>
               {t(language, "cancel")}
             </ButtonItem>
           </PanelSectionRow>
         </PanelSection>
-      </div>
+      </BackPanel>
     );
   }
 
   if (page === "delete" && selected) {
     return (
-      <div style={panelStyle}>
+      <BackPanel language={language} busy={busy} onBack={back}>
         <PanelSection title={t(language, "delete")}>
           {errorView}
           <PanelSectionRow>
@@ -197,12 +252,12 @@ export function VDeckContent() {
             </ButtonItem>
           </PanelSectionRow>
           <PanelSectionRow>
-            <ButtonItem layout="below" onClick={back}>
+            <ButtonItem layout="below" disabled={busy} onClick={back}>
               {t(language, "cancel")}
             </ButtonItem>
           </PanelSectionRow>
         </PanelSection>
-      </div>
+      </BackPanel>
     );
   }
 
@@ -211,7 +266,12 @@ export function VDeckContent() {
     runtime.connection_id,
   );
   return (
-    <div style={panelStyle}>
+    <Focusable
+      style={panelStyle}
+      navEntryPreferPosition={
+        selectedId ? NavEntryPositionPreferences?.PREFERRED_CHILD : undefined
+      }
+    >
       <PanelSection>
         {errorView}
         {(runtime.cleanup_items?.length ||
@@ -256,6 +316,20 @@ export function VDeckContent() {
             </PanelSectionRow>
           </>
         ) : null}
+        {runtime.can_reset_error &&
+          !runtime.cleanup_items?.length &&
+          runtime.error_code !== "CLEANUP_PENDING" &&
+          !statusUnavailable && (
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={busy}
+                onClick={() => void run(() => disconnect(true))}
+              >
+                {t(language, "resetError")}
+              </ButtonItem>
+            </PanelSectionRow>
+          )}
         {connections.length === 0 ? (
           <PanelSectionRow>
             <div style={cardStyle}>{t(language, "noConnections")}</div>
@@ -265,6 +339,9 @@ export function VDeckContent() {
         {connections.map((connection) => (
           <ConnectionCard
             key={connection.id}
+            diagnosticsRef={
+              connection.id === selectedId ? returnTarget : undefined
+            }
             connection={connection}
             runtime={runtime}
             killSwitch={snapshot.settings.kill_switch}
@@ -305,6 +382,6 @@ export function VDeckContent() {
         </PanelSectionRow>
         <ImportDebugLog language={language} />
       </PanelSection>
-    </div>
+    </Focusable>
   );
 }

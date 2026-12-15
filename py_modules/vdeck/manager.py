@@ -11,6 +11,7 @@ from typing import Any
 
 from .backends.registry import BackendRegistry
 from .backends.wireguard import WireGuardBackend
+from .dns import read_dns_journal
 from .errors import VDeckError, ok
 from .logging_utils import ErrorHistory, safe_exception_details
 from .models import ConnectionState, DesiredState, PersistentState, RuntimeState
@@ -109,6 +110,12 @@ class VPNManager:
                 )
             )
             self._recovery_task = asyncio.create_task(self._recover(state.last_active_connection_id))
+        elif state.desired_state != DesiredState.OFF.value or state.active_connection_id:
+            # A cold boot without auto-connect has no tunnel to turn off.
+            # Keep the last profile but clear the previous boot's stale ON intent.
+            state.desired_state = DesiredState.OFF.value
+            state.active_connection_id = None
+            self.store.save_state(state)
 
     async def cancel_recovery(self) -> bool:
         task = self._recovery_task
@@ -205,12 +212,14 @@ class VPNManager:
             except (Exception, asyncio.CancelledError) as exc:
                 self._record_error(connection_id, metadata.protocol, "switch" if switching else "start", exc)
                 runtime.state = ConnectionState.ERROR.value
+                cleanup_failed = False
                 for cleanup in (lambda: backend.cleanup(metadata, runtime), self.firewall.disable):
                     try:
                         await cleanup()
                         if cleanup == self.firewall.disable:
                             runtime.firewall_active = False
                     except Exception as cleanup_error:
+                        cleanup_failed = True
                         self._record_error(connection_id, metadata.protocol, "cleanup_pending", cleanup_error)
                 # Do not replace runtime with an empty state: failed cleanup
                 # still needs its PID/route/DNS ownership records on next retry.
@@ -226,27 +235,56 @@ class VPNManager:
                 runtime.error_message = (
                     exc.message if isinstance(exc, VDeckError) else "Unable to start the VPN connection"
                 )
+                failure_code = runtime.error_code
+                if cleanup_failed:
+                    runtime.error_code = "CLEANUP_PENDING"
+                    runtime.error_message = "VPN cleanup could not be verified; retry Disconnect"
                 self.store.save_runtime(runtime)
-                self.store.event(connection_id, "failed", runtime.error_code)
                 state.active_connection_id = None
                 state.desired_state = DesiredState.OFF.value
                 self.store.save_state(state)
+                self.store.event(connection_id, "failed", failure_code)
                 if isinstance(exc, VDeckError | asyncio.CancelledError):
                     raise
                 raise VDeckError("START_FAILED", "Unable to start the VPN connection") from exc
 
-    async def stop(self, *, manual: bool = True, pending_cleanup_only: bool = False) -> dict[str, Any]:
-        if not pending_cleanup_only:
-            self.network_revision += 1
-            if self._recovery_task and not self._recovery_task.done():
-                self._recovery_task.cancel()
+    def _begin_disconnect(self) -> None:
+        self.network_revision += 1
+        if self._recovery_task and not self._recovery_task.done():
+            self._recovery_task.cancel()
+
+    async def stop(
+        self,
+        *,
+        manual: bool = True,
+        pending_cleanup_only: bool = False,
+        expected_session: tuple[str, str] | None = None,
+    ) -> dict[str, Any]:
+        if not pending_cleanup_only and expected_session is None:
+            self._begin_disconnect()
         async with self.lock:
             state = self.store.load_state()
             runtime = self.store.load_runtime()
+            # An update prompt can outlive a profile switch or reconnection.
+            # Do not cancel recovery or invalidate probes before matching the session.
+            if expected_session is not None and (
+                runtime.state != ConnectionState.CONNECTED.value
+                or state.desired_state != DesiredState.ON.value
+                or (runtime.connection_id, runtime.started_at) != expected_session
+            ):
+                raise VDeckError("UPDATE_SESSION_CHANGED", "The VPN session changed; check before updating")
             if pending_cleanup_only:
                 if not self._cleanup_items(runtime, state):
+                    if self._can_reset_error(runtime, state):
+                        # The failed attempt already rolled back. Acknowledge it
+                        # without touching the network or emitting another OFF toast.
+                        self.network_revision += 1
+                        runtime = RuntimeState()
+                        self.store.save_runtime(runtime)
                     return ok(runtime=runtime.to_dict())
                 self.network_revision += 1
+            elif expected_session is not None:
+                self._begin_disconnect()
             metadata = None
             if runtime.connection_id:
                 with suppress(VDeckError):
@@ -568,14 +606,30 @@ class VPNManager:
             }
         )
 
+    @staticmethod
+    def _can_reset_error(current: RuntimeState, state: PersistentState) -> bool:
+        # Only called after checking that there are no resources left to clean up.
+        return (
+            current.state == ConnectionState.ERROR.value
+            and state.desired_state == DesiredState.OFF.value
+            and state.active_connection_id is None
+            and current.connection_id is not None
+            and not current.established_once
+            and not current.recovery_attempt
+        )
+
     def _cleanup_items(self, current: RuntimeState, state: PersistentState) -> list[str]:
         if current.state != "ERROR" or (state.desired_state != "OFF" and current.error_code != "CLEANUP_PENDING"):
             return []
+        try:
+            dns = bool(read_dns_journal(self.store.runtime / "dns-ownership.json"))
+        except VDeckError:
+            dns = True  # An unreadable journal cannot prove that DNS was restored.
         resources = {
             "interface": current.interface,
             "process": current.process,
             "routes": current.owned_routes,
-            "dns": (self.store.runtime / "dns-ownership.json").exists(),
+            "dns": dns,
             "firewall": current.firewall_active or current.ipv6_guard,
         }
         items = [key for key, owned in resources.items() if owned]
@@ -586,6 +640,7 @@ class VPNManager:
         current = self.store.load_runtime()
         runtime = current.to_dict()
         runtime["cleanup_items"] = self._cleanup_items(current, state)
+        runtime["can_reset_error"] = not runtime["cleanup_items"] and self._can_reset_error(current, state)
         if current.state == "CONNECTED":
             ping = self.store.live_ping
             if ping and ping[:2] == (current.connection_id, current.started_at):

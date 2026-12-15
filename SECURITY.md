@@ -14,6 +14,12 @@ The plugin runs with elevated privileges. Network cleanup is therefore ownership
 
 Secrets live in connection credential/config files with mode `0600` under directories with mode `0700`. They are not stored in shared metadata or passed on process command lines. Log and report sanitizers redact WireGuard keys, OpenVPN inline keys/certificates, passwords, tokens, and common credential forms. Public IPs are masked in exported reports.
 
+## In-plugin updates
+
+Manual checks read the public GitHub Releases API for `GoldDGaro/V-Deck` over HTTPS. Only newer versions with the exact installer filename and a GitHub SHA-256 digest are eligible. V-Deck rechecks GitHub metadata at download time, validates file size, SHA-256, plugin identity, version, archive paths, CRCs and available space. It then revalidates the cached ZIP offline against that selection before disconnecting the explicitly confirmed VPN session. If that session has changed, the request is rejected. The hash and ZIP both come from GitHub. This verifies integrity and still requires trust in the repository and its release process.
+
+Decky receives a local ZIP path and the expected digest. Its internal installer controls confirmation, replacement and reload. Decky 3.3.1 may remove the previous plugin before extraction, so keep original profiles and a known working installer available. V-Deck keeps settings outside the plugin folder and clears staged update files on the next plugin startup.
+
 ## Reporting a vulnerability
 
 Do not post credentials, full diagnostic archives, VPN profiles, private keys, or unredacted public endpoints in a public issue. Reproduce with a synthetic profile when possible and include V-Deck/Decky/SteamOS versions, protocol, operation, and the stable error code.

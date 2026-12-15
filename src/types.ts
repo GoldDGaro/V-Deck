@@ -42,6 +42,7 @@ export interface PremiumResponse extends RpcResponse {
 }
 
 export interface Settings {
+  update_prereleases?: boolean;
   notifications?: "all" | "errors" | "off";
   desired_state: "ON" | "OFF";
   active_connection_id: string | null;
@@ -60,7 +61,9 @@ export interface Runtime {
   error_code: string | null;
   error_message: string | null;
   cleanup_items?: string[];
+  can_reset_error?: boolean;
   firewall_active?: boolean;
+  ipv6_guard?: boolean;
   ping_ms?: number;
   ping_at?: string;
   rx_bytes?: number;
@@ -80,6 +83,7 @@ export interface ProfileEvent {
 }
 
 export interface Snapshot {
+  version?: string;
   events?: ProfileEvent[];
   settings: Settings;
   runtime: Runtime;
@@ -98,6 +102,17 @@ export interface RpcResponse {
 }
 
 export type SnapshotResponse = RpcResponse & Snapshot;
+
+export interface UpdateResponse extends RpcResponse {
+  version?: string;
+  prerelease?: boolean;
+  sha256?: string;
+  uri?: string;
+  size?: number;
+  downloading?: boolean;
+  received?: number;
+  updated_from?: string;
+}
 
 export interface ImportValidation extends RpcResponse {
   protocol?: Protocol;

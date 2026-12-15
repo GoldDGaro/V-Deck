@@ -1,11 +1,12 @@
 import { ButtonItem, PanelSection, PanelSectionRow } from "@decky/ui";
-import { toaster } from "@decky/api";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { toaster, useQuickAccessVisible } from "@decky/api";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { checkExternalIp, exportDiagnostics, getDiagnostics } from "./api";
 import { DisplayedRpcError, ensureSuccess } from "./rpc-error";
 import { t, type Language, type TranslationKey } from "./i18n";
 import { formatBytes, formatDuration, truncateName } from "./model";
-import { cardStyle, panelStyle, PanelAlert } from "./panel-ui";
+import { BackPanel } from "./back-panel";
+import { cardStyle, PanelAlert } from "./panel-ui";
 import { eventLabel } from "./events";
 import type {
   ProfileEvent,
@@ -13,6 +14,8 @@ import type {
   Diagnostics,
   ExternalIpChecks,
 } from "./types";
+
+const usePanelVisible = useQuickAccessVisible ?? (() => true);
 
 const details: Record<string, string> = {
   "IPv6 inspection unavailable": "Проверка IPv6 недоступна",
@@ -27,6 +30,7 @@ const details: Record<string, string> = {
 };
 export function DiagnosticsPage({
   events = [],
+  codes = [],
   sessionKey,
   connection,
   language,
@@ -34,6 +38,7 @@ export function DiagnosticsPage({
   onBack,
 }: {
   events?: ProfileEvent[];
+  codes?: string[];
   sessionKey?: string;
   connection: Connection;
   language: Language;
@@ -44,6 +49,9 @@ export function DiagnosticsPage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const inFlight = useRef(false);
+  const visible = usePanelVisible();
+  const generation = useRef(0);
+  const queuedLoad = useRef<(() => Promise<void>) | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
   const [ipChecks, setIpChecks] = useState<ExternalIpChecks>({
     before: null,
@@ -51,58 +59,79 @@ export function DiagnosticsPage({
   });
 
   const perform = useCallback(
-    async (operation: () => Promise<void>, failure: string) => {
+    async (
+      operation: (current: () => boolean) => Promise<void>,
+      failure: string,
+    ) => {
       if (inFlight.current) return;
       inFlight.current = true;
+      const started = generation.current;
+      const current = () => generation.current === started;
       setBusy(true);
       setError("");
       try {
-        await operation();
+        await operation(current);
       } catch (reason) {
+        if (!current()) return;
         setError(
           reason instanceof DisplayedRpcError ? reason.message : failure,
         );
       } finally {
         inFlight.current = false;
-        setBusy(false);
+        const next = queuedLoad.current;
+        queuedLoad.current = null;
+        if (next) void next();
+        else setBusy(false);
       }
     },
     [],
   );
-  const currentSession = useRef(sessionKey);
-  useEffect(() => {
-    currentSession.current = sessionKey;
-    setDiagnostics(null);
-  }, [sessionKey]);
   const load = useCallback(
     () =>
-      perform(async () => {
-        const before = currentSession.current;
+      perform(async (current) => {
         const response = await getDiagnostics(connection.id);
+        if (!current()) return;
         ensureSuccess(response, language);
-        if (before === currentSession.current)
-          setDiagnostics(response.diagnostics);
+        setDiagnostics(response.diagnostics);
         if (response.diagnostics.external_ip_checks)
           setIpChecks(response.diagnostics.external_ip_checks);
       }, "DIAGNOSTICS_RPC_FAILED"),
     [connection.id, language, perform],
   );
-  useEffect(() => {
-    void load();
-  }, [load, sessionKey]);
+  // If Wi-Fi or the session changes during a slow RPC, refresh once with
+  // the newest session after it finishes. Never replay an IP check or export.
+  useLayoutEffect(() => {
+    if (!visible) return;
+    setDiagnostics(null);
+    setError("");
+    if (inFlight.current) queuedLoad.current = load;
+    else void load();
+    return () => {
+      generation.current += 1;
+      queuedLoad.current = null;
+    };
+  }, [load, sessionKey, visible]);
   const measureExternalIp = () =>
-    perform(async () => {
+    perform(async (current) => {
       const response = await checkExternalIp();
+      if (!current()) return;
       ensureSuccess(response, language);
       if (!response.external_ip_checks) throw new Error("Invalid IP response");
       setIpChecks(response.external_ip_checks);
     }, "EXTERNAL_IP_RPC_FAILED");
   return (
-    <div style={panelStyle}>
+    <BackPanel language={language} onBack={onBack}>
       <PanelSection
         title={`${t(language, "diagnostics")} · ${truncateName(connection.display_name, 28)}`}
       >
         <PanelAlert message={[notice, error].filter(Boolean).join("\n")} />
+        {codes.length > 0 && (
+          <PanelSectionRow>
+            <div style={{ ...cardStyle, overflowWrap: "anywhere" }}>
+              {t(language, "errorCode")} · {[...new Set(codes)].join(" · ")}
+            </div>
+          </PanelSectionRow>
+        )}
         {diagnostics?.overall === "NOT_APPLICABLE" ? (
           <PanelSectionRow>
             <div style={cardStyle}>
@@ -276,9 +305,11 @@ export function DiagnosticsPage({
         <PanelSectionRow>
           <ButtonItem
             layout="below"
+            disabled={busy}
             onClick={() =>
-              void perform(async () => {
+              void perform(async (current) => {
                 const result = await exportDiagnostics(connection.id, "");
+                if (!current()) return;
                 ensureSuccess(result, language);
                 setPath(result.path ?? "");
                 toaster.toast({
@@ -298,6 +329,6 @@ export function DiagnosticsPage({
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
-    </div>
+    </BackPanel>
   );
 }

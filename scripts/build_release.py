@@ -27,7 +27,7 @@ INSTALL_FILES = {
     "SOURCE_OFFER.md",
     "THIRD_PARTY_NOTICES.md",
     "CHANGELOG.md",
-    "TESTING-0.3.0.md",
+    "TESTING-0.4.0.md",
     "backend/versions.json",
     "backend/NATIVE_BUILD.md",
     "backend/premium/BUILD.md",

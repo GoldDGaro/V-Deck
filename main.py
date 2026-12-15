@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 from pathlib import Path
@@ -32,6 +33,8 @@ class Plugin:
         logs_root = Path(logs_value) if logs_value else storage_root / "logs"
         legacy_root = Path(decky.DECKY_USER_HOME) / ".local" / "share" / "vpn-deck" / "configs"
         self.service = VDeckService(storage_root, PLUGIN_ROOT, legacy_root, runtime_root, logs_root)
+        self._events: set[asyncio.Task[None]] = set()
+        self.service.on_event = self._send_event
         # Decky's plugin-specific logger shares the same daily sanitized sink.
         for handler in list(decky.logger.handlers):
             decky.logger.removeHandler(handler)
@@ -46,7 +49,21 @@ class Plugin:
         await self.service.initialize()
         decky.logger.info("V-Deck %s initialized", __version__)
 
+    def _send_event(self, name: str, data: dict[str, Any]) -> None:
+        async def emit() -> None:
+            try:
+                await decky.emit(name, data)
+            except Exception:
+                decky.logger.debug("Decky event unavailable: %s", name)
+
+        task = asyncio.create_task(emit())
+        self._events.add(task)
+        task.add_done_callback(self._events.discard)
+
     async def _unload(self) -> None:
+        self.service.on_event = None
+        for task in self._events:
+            task.cancel()
         await self.service.shutdown(uninstall=False)
 
     async def _uninstall(self) -> None:
@@ -117,6 +134,26 @@ class Plugin:
         self, auto_connect: bool, kill_switch: bool, language: str, warning_seen: bool, notifications: str | None = None
     ) -> dict[str, Any]:
         return await self.service.update_settings(auto_connect, kill_switch, language, warning_seen, notifications)
+
+    async def set_update_prereleases(self, enabled: bool) -> dict[str, Any]:
+        return await self.service.set_update_prereleases(enabled)
+
+    async def check_update(self) -> dict[str, Any]:
+        return await self.service.check_update()
+
+    async def get_update_status(self) -> dict[str, Any]:
+        return await self.service.get_update_status()
+
+    async def download_update(self, version: str, sha256: str) -> dict[str, Any]:
+        return await self.service.download_update(version, sha256)
+
+    async def cancel_update(self) -> dict[str, Any]:
+        return await self.service.cancel_update()
+
+    async def prepare_update(
+        self, version: str, sha256: str, disconnect_id: str = "", started_at: str = ""
+    ) -> dict[str, Any]:
+        return await self.service.prepare_update(version, sha256, disconnect_id, started_at)
 
     async def get_diagnostics(self, connection_id: str) -> dict[str, Any]:
         return await self.service.get_diagnostics(connection_id)

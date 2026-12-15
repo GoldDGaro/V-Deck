@@ -21,7 +21,15 @@ const messages: Record<string, [string, string]> = {
 export function eventLabel(kind: string, language: Language) {
   return messages[kind]?.[language === "ru" ? 1 : 0] ?? kind;
 }
-export function notification(
+export function shouldNotify(kind: string, mode: Settings["notifications"]) {
+  return (
+    !["network", "retry"].includes(kind) &&
+    (mode === "all" ||
+      (mode !== "off" &&
+        ["failed", "lost", "exhausted", "cleanup_failed"].includes(kind)))
+  );
+}
+export function nextNotification(
   events: ProfileEvent[],
   lastId: string | null,
   mode: Settings["notifications"],
@@ -34,10 +42,13 @@ export function notification(
     .slice(start)
     .reverse()
     .find((e) => !["network", "retry"].includes(e.kind));
-  if (
-    last &&
-    (mode === "all" ||
-      ["failed", "lost", "exhausted", "cleanup_failed"].includes(last.kind))
-  )
-    return last.kind;
+  if (last && shouldNotify(last.kind, mode)) return last;
+}
+
+export function notification(
+  events: ProfileEvent[],
+  lastId: string | null,
+  mode: Settings["notifications"],
+) {
+  return nextNotification(events, lastId, mode)?.kind;
 }

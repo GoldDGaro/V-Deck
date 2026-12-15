@@ -75,6 +75,7 @@ class PersistentState:
     kill_switch_warning_seen: bool = False
     notifications: str = "errors"
     language: str = "automatic"
+    update_prereleases: bool = False
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> PersistentState:

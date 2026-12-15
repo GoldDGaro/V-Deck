@@ -10,7 +10,12 @@ import {
 import type { ComponentProps, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DefinePluginFn, Plugin } from "@decky/api";
-import type { ButtonItemProps, TextFieldProps } from "@decky/ui";
+import type {
+  ButtonItemProps,
+  TextFieldProps,
+  FocusableProps,
+  DropdownItemProps,
+} from "@decky/ui";
 import type { Connection, ImportValidation, SnapshotResponse } from "./types";
 
 const mocks = vi.hoisted(() => ({
@@ -27,9 +32,18 @@ const mocks = vi.hoisted(() => ({
   deleteConnection: vi.fn(),
   getDiagnostics: vi.fn(),
   checkExternalIp: vi.fn(),
+  updateSettings: vi.fn(),
+  premiumSubscriptions: vi.fn(),
+  getUpdateStatus: vi.fn(),
+  useQuickAccessVisible: vi.fn(),
+  addEventListener: vi.fn(),
+  removeEventListener: vi.fn(),
 }));
 
 vi.mock("@decky/api", () => ({
+  useQuickAccessVisible: mocks.useQuickAccessVisible,
+  addEventListener: mocks.addEventListener,
+  removeEventListener: mocks.removeEventListener,
   FileSelectionType: { FILE: 0, FOLDER: 1 },
   definePlugin: (factory: DefinePluginFn) => factory,
   openFilePicker: mocks.openFilePicker,
@@ -47,6 +61,9 @@ vi.mock("@decky/api", () => ({
       delete_connection: mocks.deleteConnection,
       get_diagnostics: mocks.getDiagnostics,
       check_external_ip: mocks.checkExternalIp,
+      update_settings: mocks.updateSettings,
+      get_update_status: mocks.getUpdateStatus,
+      premium_subscriptions: mocks.premiumSubscriptions,
     };
     return routes[method] ?? vi.fn();
   },
@@ -63,7 +80,54 @@ vi.mock("@decky/ui", () => ({
       {children}
     </button>
   ),
-  DialogButton: (props: ComponentProps<"button">) => <button {...props} />,
+  DialogButton: ({
+    preferredFocus,
+    ...props
+  }: ComponentProps<"button"> & { preferredFocus?: boolean }) => (
+    <button data-preferred={preferredFocus} {...props} />
+  ),
+  NavEntryPositionPreferences: { PREFERRED_CHILD: 4 },
+  Focusable: ({ children, onCancelButton }: FocusableProps) => (
+    <div
+      onKeyDown={(event) => {
+        if (event.key === "Escape")
+          onCancelButton?.(
+            new CustomEvent("cancel", {
+              detail: { button: 2, is_repeat: event.repeat, source: 1 },
+            }),
+          );
+      }}
+    >
+      {children}
+    </div>
+  ),
+  DropdownItem: ({
+    label,
+    rgOptions,
+    selectedOption,
+    onChange,
+    disabled,
+  }: DropdownItemProps) => (
+    <label>
+      {label}
+      <select
+        disabled={disabled}
+        value={selectedOption}
+        onChange={(event) => {
+          const option = rgOptions.find(
+            (item) => item.data === event.target.value,
+          );
+          if (option && !option.options) onChange?.(option);
+        }}
+      >
+        {rgOptions.map(({ data, label }) => (
+          <option key={data} value={data}>
+            {label}
+          </option>
+        ))}
+      </select>
+    </label>
+  ),
   TextField: ({ label, value, onChange, bIsPassword }: TextFieldProps) => (
     <label>
       {label}
@@ -198,6 +262,20 @@ async function clickImportAndExpectConnection() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.useQuickAccessVisible.mockReturnValue(true);
+  mocks.getUpdateStatus.mockResolvedValue({ success: true, code: "OK" });
+  mocks.premiumSubscriptions.mockResolvedValue({
+    success: true,
+    code: "OK",
+    subscriptions: [],
+  });
+  mocks.updateSettings.mockResolvedValue({ success: true, code: "OK" });
+  mocks.addEventListener.mockImplementation((_name, callback) => callback);
+  mocks.getDiagnostics.mockReset().mockResolvedValue({
+    success: true,
+    code: "OK",
+    diagnostics: { overall: "NOT_APPLICABLE", checks: {} },
+  });
   mocks.checkExternalIp.mockReset();
   mocks.getSnapshot.mockReset().mockResolvedValue(emptySnapshot);
   mocks.validateImport.mockReset().mockResolvedValue(validation);
@@ -263,7 +341,7 @@ describe("rendered Decky import flow", () => {
     expect(screen.getByRole("button", { name: "Add VPN" })).toBeTruthy();
   });
 
-  it("keeps the Connect error code if its following snapshot also fails", async () => {
+  it("keeps the connection advice when its following snapshot also fails", async () => {
     mocks.getSnapshot.mockResolvedValue({
       ...emptySnapshot,
       connections: [connection],
@@ -275,8 +353,9 @@ describe("rendered Decky import flow", () => {
     render(<DeckyHost plugin={createPlugin()} visible />);
     fireEvent.click(await screen.findByRole("checkbox"));
     expect((await screen.findByRole("alert")).textContent).toContain(
-      "DNS_APPLY_FAILED",
+      "Could not configure DNS for the VPN",
     );
+    expect(document.body.textContent).not.toContain("DNS_APPLY_FAILED");
     expect(document.body.textContent).not.toContain("snapshot-secret");
     expect((screen.getByRole("checkbox") as HTMLInputElement).disabled).toBe(
       false,
@@ -433,7 +512,18 @@ describe("rendered Decky import flow", () => {
     };
     mocks.getSnapshot.mockResolvedValue(snapshot);
     render(<DeckyHost plugin={createPlugin()} visible />);
-    await screen.findByText("Восстанавливаем VPN · попытка 2 из 5");
+    const recovering = await screen.findByText(
+      "Восстанавливаем VPN · попытка 2 из 5",
+    );
+    const inactive = screen.getByText("Отключено", {
+      selector: '[role="status"]',
+    });
+    expect(recovering.style.color).toBe("rgb(255, 206, 119)");
+    expect(inactive.style.color).toBe("rgb(180, 199, 214)");
+    expect(
+      inactive.closest<HTMLElement>("[style*='border-left']")?.style
+        .borderLeftColor,
+    ).toBe(inactive.style.color);
     expect(screen.getAllByText(/DNS не ответил через VPN/)).toHaveLength(1);
     expect(
       screen.queryByRole("button", { name: "Повторить подключение" }),
@@ -451,7 +541,8 @@ describe("rendered Decky import flow", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     expect(screen.getByText("Не удалось восстановить VPN")).toBeTruthy();
-    expect(screen.getByText(/DNS_PROBE_FAILED/)).toBeTruthy();
+    expect(screen.queryByText(/DNS_PROBE_FAILED/)).toBeNull();
+    expect(screen.getByText(/Проверьте Wi-Fi/)).toBeTruthy();
     mocks.retryRecovery.mockImplementation(async () => {
       mocks.getSnapshot.mockResolvedValue({
         ...snapshot,
@@ -468,7 +559,7 @@ describe("rendered Decky import flow", () => {
       screen.getByRole("button", { name: "Повторить подключение" }),
     );
     await waitFor(() =>
-      expect(screen.queryByText(/DNS_PROBE_FAILED/)).toBeNull(),
+      expect(screen.queryByText(/DNS не ответил через VPN/)).toBeNull(),
     );
     expect(mocks.retryRecovery).toHaveBeenCalledExactlyOnceWith(connection.id);
     expect(mocks.disconnect).not.toHaveBeenCalled();
@@ -511,7 +602,7 @@ describe("rendered Decky import flow", () => {
     );
     expect(mocks.connect).not.toHaveBeenCalled();
   });
-  it("keeps the profile, refreshes ERROR state and displays the DNS code after failed Connect", async () => {
+  it("explains failed VPN setup and keeps the DNS code in diagnostics", async () => {
     mocks.getSnapshot.mockResolvedValue({
       ...emptySnapshot,
       connections: [connection],
@@ -525,6 +616,7 @@ describe("rendered Decky import flow", () => {
           state: "ERROR",
           connection_id: connection.id,
           error_code: "DNS_APPLY_FAILED",
+          can_reset_error: true,
         },
       });
       return {
@@ -535,7 +627,8 @@ describe("rendered Decky import flow", () => {
     });
     render(<DeckyHost plugin={createPlugin()} visible />);
     fireEvent.click(await screen.findByRole("checkbox"));
-    await screen.findByText(/DNS_APPLY_FAILED/);
+    await screen.findByText(/Could not configure DNS for the VPN/);
+    expect(screen.queryByText(/DNS_APPLY_FAILED/)).toBeNull();
     expect(
       screen.getByText("Example VPN", { selector: "strong" }),
     ).toBeTruthy();
@@ -545,6 +638,14 @@ describe("rendered Decky import flow", () => {
     expect(mocks.connect).toHaveBeenCalledExactlyOnceWith(connection.id);
     expect(mocks.deleteConnection).not.toHaveBeenCalled();
     expect(mocks.getSnapshot.mock.calls.length).toBeGreaterThan(1);
+    fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
+    await screen.findByText(/DNS_APPLY_FAILED/);
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    mocks.disconnect.mockResolvedValueOnce({ success: true, code: "OK" });
+    fireEvent.click(screen.getByRole("button", { name: "Clear error" }));
+    await waitFor(() =>
+      expect(mocks.disconnect).toHaveBeenCalledExactlyOnceWith(true),
+    );
   });
   it("validates, renders the form, imports once and shows the fresh profile on main", async () => {
     render(<DeckyHost plugin={createPlugin()} visible />);
@@ -1065,5 +1166,179 @@ describe("rendered Decky import flow", () => {
     expect(diagnostics.parentElement?.style.gridTemplateColumns).toBe(
       "minmax(0, 1fr)",
     );
+  });
+});
+
+describe("Gaming Mode controls", () => {
+  const button = (name: string) => screen.getByRole("button", { name });
+  // The Focusable mock maps Escape to Decky's native onCancelButton.
+  const pressB = (name: string, repeat = false) =>
+    fireEvent.keyDown(button(name), { key: "Escape", repeat });
+  const openSettings = async () => {
+    render(<DeckyHost plugin={createPlugin()} visible />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  };
+
+  it("requires an explicit first Kill Switch enable and lets B cancel without saving", async () => {
+    await openSettings();
+    expect(
+      screen.queryByText(/direct internet access stays blocked/),
+    ).toBeNull();
+    fireEvent.click(screen.getByLabelText("Kill Switch"));
+    expect(
+      screen.getByText(/direct internet access stays blocked/),
+    ).toBeTruthy();
+    pressB("Enable Kill Switch");
+    fireEvent.click(screen.getByLabelText("Kill Switch"));
+    fireEvent.click(button("Cancel"));
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText("Kill Switch"));
+    mocks.getSnapshot.mockResolvedValue({
+      ...emptySnapshot,
+      settings: {
+        ...emptySnapshot.settings,
+        kill_switch: true,
+        kill_switch_warning_seen: true,
+      },
+    });
+    fireEvent.click(button("Enable Kill Switch"));
+    await screen.findByLabelText("Kill Switch");
+    expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith(
+      false,
+      true,
+      "en",
+      true,
+      "errors",
+    );
+    expect(
+      (screen.getByLabelText("Kill Switch") as HTMLInputElement).checked,
+    ).toBe(true);
+  });
+
+  it("uses native notification and language dropdowns without changing the other preferences", async () => {
+    const settings = {
+      ...emptySnapshot.settings,
+      auto_connect: true,
+      kill_switch: true,
+      kill_switch_warning_seen: true,
+    };
+    mocks.getSnapshot.mockResolvedValue({ ...emptySnapshot, settings });
+    await openSettings();
+    expect(screen.getAllByRole("combobox")).toHaveLength(2);
+    mocks.getSnapshot.mockResolvedValue({
+      ...emptySnapshot,
+      settings: { ...settings, notifications: "off" },
+    });
+    fireEvent.change(screen.getByLabelText("Decky notifications"), {
+      target: { value: "off" },
+    });
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText("Decky notifications") as HTMLSelectElement)
+          .value,
+      ).toBe("off"),
+    );
+    fireEvent.change(screen.getByLabelText("Language"), {
+      target: { value: "ru" },
+    });
+    await waitFor(() =>
+      expect(mocks.updateSettings).toHaveBeenLastCalledWith(
+        true,
+        true,
+        "ru",
+        true,
+        "off",
+      ),
+    );
+    expect(mocks.updateSettings).toHaveBeenNthCalledWith(
+      1,
+      true,
+      true,
+      "en",
+      true,
+      "off",
+    );
+  });
+
+  it("takes B one screen back from updates, ignoring repeat presses", async () => {
+    await openSettings();
+    fireEvent.click(button("Updates"));
+    await waitFor(() => expect(mocks.getUpdateStatus).toHaveBeenCalled());
+    pressB("Back", true);
+    expect(button("Check for updates")).toBeTruthy();
+    pressB("Back");
+    expect(button("Updates")).toBeTruthy();
+    pressB("Back");
+    expect(button("Settings")).toBeTruthy();
+  });
+
+  it("returns to the import chooser from Premium and from an uncommitted profile", async () => {
+    render(<DeckyHost plugin={createPlugin()} visible />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add VPN" }));
+    fireEvent.click(button("Amnezia Premium"));
+    await waitFor(() => expect(mocks.premiumSubscriptions).toHaveBeenCalled());
+    pressB("Back");
+    fireEvent.click(button("AmneziaWG"));
+    await screen.findByLabelText("Connection name");
+    pressB("Cancel");
+    expect(button("Choose configuration file")).toBeTruthy();
+    expect(mocks.importConnection).not.toHaveBeenCalled();
+    pressB("Back");
+    expect(button("Add VPN")).toBeTruthy();
+  });
+
+  it("restores focus and scroll to the selected profile after returning from diagnostics", async () => {
+    mocks.getSnapshot.mockResolvedValue({
+      ...emptySnapshot,
+      connections: [
+        connection,
+        { ...connection, id: "second", display_name: "Work" },
+      ],
+    });
+    render(<DeckyHost plugin={createPlugin()} visible />);
+    const cards = await screen.findAllByRole("button", { name: "Diagnostics" });
+    fireEvent.click(cards[1]!);
+    await screen.findByText(/Connect this profile/);
+    pressB("Back");
+    const second = screen.getAllByRole("button", { name: "Diagnostics" })[1]!;
+    const scroll = vi.fn();
+    second.scrollIntoView = scroll;
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+  });
+
+  it("coalesces multiple session changes during one diagnostics request and drops its stale IP sample", async () => {
+    const snapshot = { ...emptySnapshot, connections: [connection] };
+    mocks.getSnapshot.mockResolvedValue(snapshot);
+    let finish!: (response: unknown) => void;
+    mocks.getDiagnostics.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    render(<DeckyHost plugin={createPlugin()} visible />);
+    fireEvent.click(await screen.findByRole("button", { name: "Diagnostics" }));
+    for (const state of ["RECOVERING", "CONNECTED"]) {
+      mocks.getSnapshot.mockResolvedValue({
+        ...snapshot,
+        runtime: { ...snapshot.runtime, state, connection_id: connection.id },
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    }
+    expect(mocks.getDiagnostics).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      finish({
+        success: true,
+        code: "OK",
+        diagnostics: { checks: {} },
+        external_ip_checks: { before: { ip: "1.1.1.1" } },
+      }),
+    );
+    await screen.findByText(/Connect this profile/);
+    expect(mocks.getDiagnostics).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("1.1.1.1")).toBeNull();
+    expect(mocks.checkExternalIp).not.toHaveBeenCalled();
   });
 });

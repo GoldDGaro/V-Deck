@@ -6,8 +6,9 @@ import asyncio
 import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from . import __version__
 from .backends import AmneziaWGBackend, BackendContext, BackendRegistry, OpenVPNBackend, WireGuardBackend
 from .backends.xray import XrayBackend
 from .binaries import BinaryManager
@@ -26,6 +27,9 @@ from .premium import PremiumManager
 from .runner import CommandRunner
 from .security import ensure_regular_file
 from .storage import VDeckStore, display_name_from_path, utc_now
+
+if TYPE_CHECKING:
+    from .updates import UpdateSession
 
 
 class VDeckService:
@@ -51,6 +55,11 @@ class VDeckService:
         )
         self.errors = ErrorHistory(self.store.state_dir / "errors.json")
         self.runner = CommandRunner(self.logger)
+        self.plugin_root = plugin_root
+        self._updates: UpdateSession | None = None
+        self._updated_from: str | None = None
+        self.on_event: Callable[[str, dict[str, Any]], None] | None = None
+        self.store.on_event = self._vpn_event
         self.binaries = BinaryManager(plugin_root / "bin")
         self.inspector = NetworkInspector(self.runner)
         self.routes = RouteManager(self.runner, self.inspector)
@@ -71,8 +80,37 @@ class VDeckService:
         self._external_ip_lock = asyncio.Lock()
         self._external_ip_samples: dict[str, Any] = {"before": None, "after": None}
 
+    @property
+    def updater(self) -> UpdateSession:
+        if self._updates is None:
+            from .updates import UpdateSession
+
+            self._updates = UpdateSession(self.logger, self.store.runtime, self.plugin_root)
+        return self._updates
+
+    def _vpn_event(self, event: dict[str, Any]) -> None:
+        if self.on_event:
+            state = self.store.load_state()
+            self.on_event(
+                "vpn_event",
+                {
+                    "id": event["id"],
+                    "kind": event["kind"],
+                    "language": resolve_language(state.language),
+                    "notifications": state.notifications,
+                },
+            )
+
+    def _update_progress(self, data: dict[str, Any]) -> None:
+        if self.on_event:
+            self.on_event("update_progress", data)
+
     async def initialize(self) -> None:
         self.binaries.prepare()
+        if (self.store.runtime / "updates").exists():
+            from .updates import clear_staged_updates
+
+            clear_staged_updates(self.store.runtime, self.logger)
         self.migration.run()
         try:
             await self.manager.initialize()
@@ -86,8 +124,14 @@ class VDeckService:
             self.store.save_runtime(runtime)
             self.logger.error("initialization cleanup pending code=%s", runtime.error_code)
         self.monitor.start()
+        if (self.store.runtime / "pending-update.json").is_file():
+            from .updates import previous_version
+
+            self._updated_from = previous_version(self.store.runtime)
 
     async def shutdown(self, uninstall: bool = False) -> None:
+        if self._updates:
+            self._updates.cancel()
         # Stop event producers before cancelling the recovery task they can schedule.
         await self.monitor.stop()
         await self.manager.cancel_recovery()
@@ -117,6 +161,9 @@ class VDeckService:
         if connection_count != self._last_snapshot_connection_count:
             self.logger.info("snapshot contains %d connections", connection_count)
             self._last_snapshot_connection_count = connection_count
+        result["version"] = __version__
+        if self._updated_from:
+            result["updated_from"] = self._updated_from
         result["backend_versions"] = self.binaries.versions()
         result["resolved_language"] = resolve_language(result["settings"]["language"])
         return ok(**result)
@@ -379,6 +426,98 @@ class VDeckService:
                 self.store.save_state(state)
                 self.store.save_runtime(runtime)
             return ok(settings=state.to_dict(), resolved_language=resolve_language(language))
+
+        return await self._rpc(operation)
+
+    async def set_update_prereleases(self, enabled: bool) -> dict[str, Any]:
+        async def operation() -> dict[str, Any]:
+            if not isinstance(enabled, bool):
+                raise VDeckError("UPDATE_INVALID", "Expected a boolean preference")
+            async with self.manager.lock:
+                state = self.store.load_state()
+                if self._updates and self._updates.lock.locked():
+                    raise VDeckError("UPDATE_BUSY", "An update operation is running")
+                if state.update_prereleases != enabled:
+                    state.update_prereleases = enabled
+                    self.store.save_state(state)
+                    if self._updates:
+                        self._updates.reset()
+            return ok()
+
+        return await self._rpc(operation)
+
+    def _require_update_idle(self) -> None:
+        runtime = self.store.load_runtime()
+        state = self.store.load_state()
+        if (
+            self.manager.lock.locked()
+            or runtime.state != ConnectionState.DISCONNECTED.value
+            or state.desired_state != "OFF"
+            or state.active_connection_id
+            or runtime.connection_id
+            or runtime.firewall_active
+            or runtime.ipv6_guard
+            or runtime.process
+            or runtime.interface
+            or runtime.owned_routes
+            or runtime.error_code == "CLEANUP_PENDING"
+            or self.dns._load()
+        ):
+            raise VDeckError("UPDATE_VPN_ACTIVE", "Finish disconnecting VPN before updating")
+
+    async def check_update(self) -> dict[str, Any]:
+        return await self._rpc(lambda: self.updater.check(self.store.load_state().update_prereleases is True))
+
+    async def get_update_status(self) -> dict[str, Any]:
+        async def operation() -> dict[str, Any]:
+            result = self.updater.status(self.store.load_state().update_prereleases is True)
+            if self._updated_from:
+                result["updated_from"] = self._updated_from
+            return result
+
+        return await self._rpc(operation)
+
+    async def cancel_update(self) -> dict[str, Any]:
+        if self._updates:
+            self._updates.cancel()
+        return ok()
+
+    async def download_update(self, version: str, sha256: str) -> dict[str, Any]:
+        # Download over the current route. Do not touch the VPN or hold its lock.
+        return await self._rpc(
+            lambda: self.updater.download(
+                version, sha256, self.store.load_state().update_prereleases is True, self._update_progress
+            )
+        )
+
+    async def prepare_update(
+        self, version: str, sha256: str, disconnect_id: str = "", started_at: str = ""
+    ) -> dict[str, Any]:
+        async def operation() -> dict[str, Any]:
+            updater = self.updater
+            if updater.lock.locked():
+                raise VDeckError("UPDATE_BUSY", "An update operation is running")
+            async with updater.lock:
+                if not disconnect_id:
+                    self._require_update_idle()
+                elif not started_at:
+                    raise VDeckError("UPDATE_SESSION_CHANGED", "VPN session changed")
+                revision = self.manager.network_revision
+                previews = self.store.load_state().update_prereleases is True
+                # No GitHub requests from here on. Validate before asking the
+                # VPN manager to release the explicitly confirmed session.
+                staged = await updater.verify(version, sha256, previews)
+                if revision != self.manager.network_revision:
+                    raise VDeckError("UPDATE_SESSION_CHANGED", "Network changed while verifying update")
+                if disconnect_id:
+                    try:
+                        await self.manager.stop(manual=True, expected_session=(disconnect_id, started_at))
+                    except VDeckError as exc:
+                        if exc.code == "UPDATE_SESSION_CHANGED":
+                            raise
+                        raise VDeckError("UPDATE_DISCONNECT_FAILED", "Could not disconnect VPN") from exc
+                self._require_update_idle()
+                return updater.handoff(staged)
 
         return await self._rpc(operation)
 

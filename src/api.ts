@@ -7,6 +7,7 @@ import type {
   Protocol,
   RpcResponse,
   SnapshotResponse,
+  UpdateResponse,
 } from "./types";
 
 export const favoriteConnection = callable<[string, boolean], RpcResponse>(
@@ -20,6 +21,22 @@ export const premiumForget = callable<[string], PremiumResponse>(
   "premium_forget",
 );
 export const getSnapshot = callable<[], SnapshotResponse>("get_snapshot");
+export const setUpdatePrereleases = callable<[enabled: boolean], RpcResponse>(
+  "set_update_prereleases",
+);
+export const checkUpdate = callable<[], UpdateResponse>("check_update");
+export const getUpdateStatus = callable<[], UpdateResponse>(
+  "get_update_status",
+);
+export const downloadUpdate = callable<
+  [version: string, sha256: string],
+  UpdateResponse
+>("download_update");
+export const cancelUpdate = callable<[], RpcResponse>("cancel_update");
+export const prepareUpdate = callable<
+  [version: string, sha256: string, disconnectId: string, startedAt: string],
+  UpdateResponse
+>("prepare_update");
 export const premiumSubscriptions = callable<[], PremiumResponse>(
   "premium_subscriptions",
 );

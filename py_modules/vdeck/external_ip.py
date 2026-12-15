@@ -34,7 +34,7 @@ def host_tls_context(logger: logging.Logger) -> ssl.SSLContext:
     if not sys.platform.startswith("linux"):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.load_default_certs()
-        logger.info("external IP TLS trust source=platform ca_count=%d", context.cert_store_stats()["x509_ca"])
+        logger.info("HTTPS trust source=platform ca_count=%d", context.cert_store_stats()["x509_ca"])
         return context
     for cafile in SYSTEM_CA_FILES:
         try:
@@ -45,11 +45,11 @@ def host_tls_context(logger: logging.Logger) -> ssl.SSLContext:
             count = context.cert_store_stats()["x509_ca"]
             if not count:
                 continue
-            logger.info("external IP TLS trust source=host cafile=%s ca_count=%d", cafile, count)
+            logger.info("HTTPS trust source=host cafile=%s ca_count=%d", cafile, count)
             return context
         except (OSError, ValueError) as exc:
-            logger.warning("external IP CA load failed cafile=%s exception=%s", cafile, type(exc).__name__)
-    logger.warning("external IP TLS trust failed code=EXTERNAL_IP_CA_UNAVAILABLE")
+            logger.warning("HTTPS CA load failed cafile=%s exception=%s", cafile, type(exc).__name__)
+    logger.warning("System HTTPS trust store unavailable")
     raise VDeckError("EXTERNAL_IP_CA_UNAVAILABLE", "The system TLS trust store could not be loaded")
 
 
