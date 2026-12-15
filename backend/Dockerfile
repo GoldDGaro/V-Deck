@@ -18,11 +18,11 @@ ARG WOLFSSL_COMMIT=ac01707f552c611fbd135cc723b2682b3e7f80f2
 
 RUN apk add --no-cache \
     autoconf=2.72-r1 automake=1.17-r1 bash=5.2.37-r0 \
-    binutils=2.44-r3 build-base=0.5-r3 ca-certificates=20260909-r0 \
-    curl=8.14.1-r3 g++=14.2.0-r6 gcc=14.2.0-r6 git=2.49.1-r0 \
+    binutils=2.44-r3 build-base=0.5-r3 ca-certificates=20261020-r0 \
+    curl=8.14.1-r4 g++=14.2.0-r6 gcc=14.2.0-r6 git=2.49.1-r0 \
     libcap-ng=0.8.5-r0 libcap-ng-dev=0.8.5-r0 libcap-ng-static=0.8.5-r0 \
     libtool=2.5.4-r1 linux-headers=6.14.2-r0 m4=1.4.19-r4 \
-    make=4.4.1-r3 musl=1.2.5-r12 musl-dev=1.2.5-r12 \
+    make=4.4.1-r3 musl=1.2.5-r13 musl-dev=1.2.5-r13 \
     pax-utils=1.3.8-r1 perl=5.40.4-r0 pkgconf=2.4.3-r0
 
 RUN curl --fail --location --proto '=https' --tlsv1.2 \
