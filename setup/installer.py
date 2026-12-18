@@ -99,12 +99,19 @@ def verify(bundle: zipfile.ZipFile) -> str:
         "py_modules/vdeck/ipc.py",
         "py_modules/vdeck/ipc_files.py",
         "py_modules/vdeck/library.py",
+        "py_modules/vdeck/library_audio.py",
+        "py_modules/vdeck/library_launch.py",
+        "py_modules/vdeck/library_model.py",
+        "py_modules/vdeck/library_preferences.py",
+        "py_modules/vdeck/library_view.py",
         "py_modules/vdeck/legacy_validation.py",
         "main.py",
         "plugin.json",
         "dist/index.js",
         "v-deck.service",
         "assets/v-deck.svg",
+        "assets/launch/prism.zip",
+        "assets/launch/eclipse.zip",
     ):
         if f"V-Deck/{name}" not in digests:
             raise SetupError(f"Missing component: {name}")
@@ -117,7 +124,7 @@ def verify(bundle: zipfile.ZipFile) -> str:
     return str(json.loads(bundle.read("V-Deck/package.json"))["version"])
 
 
-def unpack(bundle: zipfile.ZipFile, target: Path, *, panel: bool) -> None:
+def unpack(bundle: zipfile.ZipFile, target: Path, *, panel: bool, library: bool = True) -> None:
     target.mkdir(mode=0o755)
     target.chmod(0o755)
     for name in json.loads(bundle.read("files.json")):
@@ -127,7 +134,9 @@ def unpack(bundle: zipfile.ZipFile, target: Path, *, panel: bool) -> None:
             or rel.startswith(("dist/", "py_modules/", "licenses/"))
         ):
             continue
-        if panel and rel.startswith("py_modules/vdeck/library"):
+        if (panel or not library) and (
+            rel == "bin/v-deck" or rel.startswith(("py_modules/vdeck/library", "assets/launch/"))
+        ):
             continue
         dest = target / rel
         dest.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -353,11 +362,7 @@ def deploy(bundle: zipfile.ZipFile, uid: int, home: Path, components: set[str], 
             assert hb is not None and target is not None
             panel_work = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=hb, prefix=".v-deck-")))
         if components:
-            unpack(bundle, work / "app", panel=False)
-            if not library:
-                (work / "app/bin/v-deck").unlink()
-                for module in (work / "app/py_modules/vdeck").glob("library*.py"):
-                    module.unlink()
+            unpack(bundle, work / "app", panel=False, library=library)
             unit = (work / "app/v-deck.service").read_text().replace("@UID@", str(uid))
             (system / "unit").write_text(unit)
             (system / "unit").chmod(0o644)

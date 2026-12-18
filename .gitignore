@@ -14,3 +14,5 @@ reports/
 *.log
 .DS_Store
 /docs/handoff/
+!/assets/launch/prism.zip
+!/assets/launch/eclipse.zip

@@ -20,16 +20,26 @@ REPO = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("installer", REPO / "setup/installer.py")
 installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)
+LAUNCH_FILES = {
+    "py_modules/vdeck/library_audio.py": b"sound",
+    "py_modules/vdeck/library_launch.py": b"animation",
+    "py_modules/vdeck/library_preferences.py": b"preferences",
+    "assets/launch/prism.zip": b"prism",
+    "assets/launch/eclipse.zip": b"eclipse",
+}
 
 
-def build_bundle(target: Path, *, corrupt=False):
+def build_bundle(target: Path, *, corrupt=None, omit=None):
     data = {
+        **LAUNCH_FILES,
         "launch.py": b"entry",
         "bin/v-deck": b"launcher",
         "py_modules/vdeck/core.py": b"core",
         "py_modules/vdeck/ipc.py": b"client",
         "py_modules/vdeck/ipc_files.py": b"import",
         "py_modules/vdeck/library.py": b"library",
+        "py_modules/vdeck/library_model.py": b"model",
+        "py_modules/vdeck/library_view.py": b"view",
         "py_modules/vdeck/legacy_validation.py": b"validation",
         "py_modules/vdeck/steam_entry.py": b"shortcuts",
         "main.py": b"plugin",
@@ -40,9 +50,11 @@ def build_bundle(target: Path, *, corrupt=False):
         "v-deck.service": (REPO / "setup/v-deck.service").read_bytes(),
         "assets/v-deck.svg": b"icon",
     }
+    if omit:
+        del data[omit]
     hashes = {f"V-Deck/{name}": hashlib.sha256(content).hexdigest() for name, content in data.items()}
     if corrupt:
-        data["main.py"] = b"changed"
+        data[corrupt] = b"changed"
     with zipfile.ZipFile(target, "w") as bundle:
         bundle.writestr("files.json", json.dumps(hashes))
         bundle.writestr("__main__.py", b"installer")
@@ -130,8 +142,31 @@ class SetupTests(unittest.TestCase):
         self.deploy("library")
         self.assertEqual((self.profiles / "sentinel").read_text(), "profile")
 
+    def test_launch_files_verified_before_install(self):
+        for name in LAUNCH_FILES:
+            with self.subTest(missing=name):
+                build_bundle(self.package, omit=name)
+                with self.assertRaisesRegex(installer.SetupError, "Missing component"):
+                    self.deploy("library")
+            with self.subTest(corrupt=name):
+                build_bundle(self.package, corrupt=name)
+                with self.assertRaisesRegex(installer.SetupError, "Invalid package entry"):
+                    self.deploy("library")
+        self.assertFalse(self.base.exists())
+
+    def test_launch_files_only_extracted_for_the_library_app(self):
+        self.deploy("library")
+        self.panel.parent.mkdir(parents=True)
+        with zipfile.ZipFile(self.package) as bundle:
+            installer.unpack(bundle, self.panel, panel=True)
+            installer.unpack(bundle, self.root / "core", panel=False, library=False)
+        for name, content in LAUNCH_FILES.items():
+            self.assertEqual((self.app / name).read_bytes(), content)
+            self.assertFalse((self.panel / name).exists())
+            self.assertFalse((self.root / "core" / name).exists())
+
     def test_corrupt_package_wrong_account_and_missing_loader(self):
-        build_bundle(self.package, corrupt=True)
+        build_bundle(self.package, corrupt="main.py")
         with self.assertRaises(installer.SetupError):
             self.deploy("library")
         self.assertFalse(self.base.exists())
@@ -289,6 +324,8 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(json.loads((self.panel / "plugin.json").read_text())["flags"], [])
         self.assertTrue((self.panel / "managed-client").exists())
         self.assertFalse((self.panel / "bin").exists())
+        self.assertTrue((self.app / "assets/launch/prism.zip").is_file())
+        self.assertFalse((self.panel / "assets/launch").exists())
         self.assertFalse((self.profiles / "runtime").exists())
         for path in ("state/state.json", "premium/test.json", "configs/profile/files/demo"):
             self.assertEqual((self.profiles / path).read_bytes(), (self.settings / path).read_bytes())
@@ -296,8 +333,12 @@ class SetupTests(unittest.TestCase):
         (self.profiles / "premium/test.json").write_text("new")
         self.deploy("decky")
         self.assertTrue(self.panel.exists())
+        self.assertFalse((self.app / "assets/launch").exists())
+        self.assertFalse((self.app / "bin/v-deck").exists())
+        self.assertFalse(list((self.app / "py_modules/vdeck").glob("library*.py")))
         self.deploy("library")
         self.assertFalse(self.panel.exists())
+        self.assertTrue((self.app / "assets/launch/eclipse.zip").is_file())
         self.assertEqual((self.profiles / "premium/test.json").read_text(), "new")
         self.assertEqual((self.settings / "premium/test.json").read_text(), "demo")
         self.assertIn(installer.DECKY, self.running)

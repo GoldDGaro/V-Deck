@@ -336,6 +336,7 @@ class Canvas:
 
     def _footer(self, app: Library) -> None:
         t = app.tr
+        launch_setting = app.page == "settings" and app.selected.key.startswith("launch_")
         hint = {
             "switch": t(
                 "Текущий VPN отключится. Сетевая игра может потерять связь.",
@@ -376,6 +377,11 @@ class Canvas:
             )
         elif app.page == "import" and app.validation.get("protocol"):
             hint = PROTOCOLS.get(app.validation["protocol"], "VPN") + "    /    " + Path(app.path).name
+        elif launch_setting:
+            hint = t(
+                "Меняйте выбор с помощью ← → или A. Настройка применится при следующем запуске.",
+                "Use ← → or A to change this setting. It applies at the next launch.",
+            )
         elif app.unavailable:
             hint = t(
                 "Служба недоступна. Проверьте установку V-Deck.", "Service unavailable. Check your V-Deck installation."
@@ -386,12 +392,12 @@ class Canvas:
         self.line([(56, 760), (64, 752), (72, 760)], MUTED, 2)
         self.line([(56, 768), (64, 776), (72, 768)], MUTED, 2)
         self.label(88, 772, t("Навигация", "Navigate"), 20, MUTED)
-        if app.page == "home" and app.snapshot:
+        if app.page == "home":
             if app.selected.key.startswith("profile:"):
                 self._hint(335, "X", t("Диагностика", "Diagnostics"), "diagnostics")
             self._hint(590, "Y", t("Настройки", "Settings"), "settings")
         self._hint(853, "B", t("Закрыть", "Close") if app.page == "home" else t("Назад", "Back"), "back")
-        self._hint(1056, "A", t("Выбрать", "Select"), "accept")
+        self._hint(1056, "A", t("Изменить", "Change") if launch_setting else t("Выбрать", "Select"), "accept")
 
     def _hint(self, x: int, letter: str, label: str, action: str) -> None:
         self.dot(x, 764, 16, WHITE)

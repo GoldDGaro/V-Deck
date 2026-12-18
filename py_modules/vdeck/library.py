@@ -25,8 +25,8 @@ PAD = {
     1: "back",
     2: "diagnostics",
     3: "settings",
-    9: "prev",
-    10: "next",
+    9: "page_up",
+    10: "page_down",
     11: "up",
     12: "down",
     13: "prev",
@@ -197,6 +197,10 @@ class Window:
             self.sdl.SDL_GameControllerClose(handle)
 
     def render(self, app: Library) -> None:
+        self.upload(app)
+        self.present()
+
+    def upload(self, app: Library) -> None:
         if self.typing != bool(app.editing):
             self.typing = bool(app.editing)
             if self.typing:
@@ -205,9 +209,14 @@ class Window:
                 self.sdl.SDL_StopTextInput()
         pixels = self.canvas.render(app)
         self._check(self.sdl.SDL_UpdateTexture(self.texture, None, pixels, WIDTH * 4))
+
+    def present(self, overlay: int | None = None) -> bool:
         self._check(self.sdl.SDL_RenderClear(self.renderer))
         self._check(self.sdl.SDL_RenderCopy(self.renderer, self.texture, None, None))
+        if overlay and self.sdl.SDL_RenderCopy(self.renderer, overlay, None, None) < 0:
+            return False
         self.sdl.SDL_RenderPresent(self.renderer)
+        return True
 
     def _device(self, kind: int, device: int) -> None:
         if kind == ADDED:
@@ -275,12 +284,48 @@ class Window:
         return bool(action)
 
 
+def show_launch(ui: Window, app: Library, core: CoreSession) -> None:
+    """Run once per process. Keep receiving live state, but consume skip input here."""
+    if app.launch.animation == "off":
+        return
+    from .library_launch import open_launch
+
+    core.tick(app, ui.visible)
+    with ExitStack() as stack:
+        launch = open_launch(stack, ui.sdl, ui.renderer, app.launch)
+        if launch is None:
+            return
+        event = c.create_string_buffer(64)
+        previous = -1
+        while ui.visible and not app.closing and launch.advance():
+            dirty = core.tick(app, ui.visible)
+            if previous < 0 or dirty:
+                ui.upload(app)
+            if previous != launch.index or dirty:
+                if not ui.present(launch.texture):
+                    return
+                previous = launch.index
+            if ui.sdl.SDL_WaitEventTimeout(event, launch.delay_ms()):
+                skip = False
+                for batch in range(64):
+                    kind = struct.unpack_from("=I", event.raw)[0]
+                    if kind in (QUIT, WINDOW, ADDED, REMOVED):
+                        ui.handle(event.raw, app)
+                    elif kind in (BUTTON, CLICK, KEY):
+                        skip = True
+                    if app.closing or not ui.visible or batch == 63 or not ui.sdl.SDL_PollEvent(event):
+                        break
+                if skip:
+                    return
+
+
 def run() -> None:
     with ExitStack() as stack:
         app = Library()
         ui = Window(stack)
         core = CoreSession(CoreClient())
         stack.callback(core.close)
+        show_launch(ui, app, core)
         event = c.create_string_buffer(64)
         dirty = True
         displayed_second = 0

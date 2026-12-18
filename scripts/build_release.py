@@ -16,6 +16,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 WORK = PROJECT.parent
 DEFAULT_OUTPUT = WORK / "outputs"
 EPOCH = (2026, 8, 31, 0, 0, 0)
+LAUNCH_ASSETS = ("assets/launch/prism.zip", "assets/launch/eclipse.zip")
 NATIVE_NAMES = {"amneziawg-go", "awg", "wireguard-go", "wg", "openvpn", "xray", "premium-api"}
 INSTALL_FILES = {
     "main.py",
@@ -127,6 +128,8 @@ def build_setup(path: Path, install: Path) -> None:
             ("assets/v-deck.svg", "assets/v-deck.svg"),
         ):
             add(f"V-Deck/{target}", (PROJECT / filename).read_bytes())
+        for name in LAUNCH_ASSETS:
+            add(f"V-Deck/{name}", (PROJECT / name).read_bytes())
         add("files.json", json.dumps(hashes, sort_keys=True).encode())
     path.chmod(0o755)
 
@@ -136,6 +139,9 @@ def build_source(path: Path, research: Path) -> None:
         for source in _iter_files(PROJECT, excluded_parts=PROJECT_SOURCE_EXCLUDED_PARTS):
             relative = source.relative_to(PROJECT).as_posix()
             _write_file(archive, source, f"V-Deck-source/V-Deck/{relative}", 0o644)
+        # Only the two shipped animation archives belong in source. Ignore other local ZIPs.
+        for name in LAUNCH_ASSETS:
+            _write_file(archive, PROJECT / name, f"V-Deck-source/V-Deck/{name}", 0o644)
         for repository in SOURCE_REPOSITORIES:
             root = research / repository
             if not root.is_dir():

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from .i18n import resolve_language
+from .library_preferences import ANIMATIONS, LaunchPreferences
 
 Data = dict[str, Any]
 PROTOCOLS = {"wireguard": "WireGuard", "amneziawg": "AmneziaWG", "openvpn": "OpenVPN", "xray": "Xray"}
@@ -34,6 +35,7 @@ class Library:
 
     def __init__(self) -> None:
         self.language = resolve_language("automatic")
+        self.launch = LaunchPreferences.load()
         self.snapshot: Data = {}
         self.runtime: Data = {}
         self.settings: Data = {}
@@ -145,8 +147,11 @@ class Library:
 
     def rows(self) -> list[Row]:
         t = self.tr
-        if not self.snapshot:
-            return [Row("refresh", t("Повторить", "Retry") if self.unavailable else t("Загрузка…", "Loading…"))]
+        if not self.snapshot and self.page != "settings":
+            return [
+                Row("refresh", t("Повторить", "Retry") if self.unavailable else t("Загрузка…", "Loading…")),
+                Row("settings", t("Настройки", "Settings"), t("Заставка и звук", "Startup animation and sound"), "›"),
+            ]
         if self.page == "home":
             rows = [self._profile(p) for p in sorted(self.profiles.values(), key=lambda p: not p.get("favorite"))]
             if self.state == "ERROR":
@@ -178,6 +183,23 @@ class Library:
                 value = t("Вкл.", "On") if self.settings.get(key) else t("Выкл.", "Off")
                 return Row(key, title, detail, value)
 
+            animations = {"prism": t("Призма", "Prism"), "eclipse": t("Затмение", "Eclipse"), "off": t("Выкл.", "Off")}
+            launch_rows = [
+                Row(
+                    "launch_animation",
+                    t("Заставка", "Startup animation"),
+                    t("При запуске из библиотеки Steam", "When opening from the Steam Library"),
+                    animations[self.launch.animation],
+                ),
+                Row(
+                    "launch_sound",
+                    t("Звук заставки", "Startup sound"),
+                    t("Только при показе заставки", "Only when the animation plays"),
+                    t("Вкл.", "On") if self.launch.sound else t("Выкл.", "Off"),
+                ),
+            ]
+            if not self.snapshot:
+                return launch_rows
             lang = {"ru": "Русский", "en": "English", "automatic": t("Авто", "Auto")}
             return [
                 toggle(
@@ -185,6 +207,7 @@ class Library:
                 ),
                 toggle("kill_switch", "Kill Switch", t("Защита при обрыве VPN", "Block traffic on VPN loss")),
                 Row("language", t("Язык", "Language"), "", lang.get(self.settings.get("language", ""), "")),
+                *launch_rows,
                 toggle("update_prereleases", t("Предварительные версии", "Pre-releases"), "GitHub"),
                 Row("check", t("Проверить обновления", "Check for updates"), "GitHub", "›"),
             ]
@@ -321,9 +344,11 @@ class Library:
         self.after_refresh = ""
         if not reply.get("success"):
             self.unavailable = True
-            self.go("home")
+            if self.page != "settings":
+                self.go("home")
             self.snapshot = self.runtime = self.settings = {}
             self.profiles = {}
+            self.select(key)
             return
         self.unavailable = False
         self.snapshot = reply
@@ -398,18 +423,36 @@ class Library:
             elif key == "accept":
                 self.credentials[self.editing] = self.draft
                 self.draft = self.editing = ""
-        elif key in {"up", "down", "prev", "next"}:
-            change = {"up": -1, "down": 1, "prev": -5, "next": 5}[key]
-            self.index = max(0, min(len(self.rows()) - 1, self.index + change))
+        elif key in {"prev", "next", "accept"} and self.page == "settings" and self.selected.key.startswith("launch_"):
+            self._change_launch(self.selected.key, -1 if key == "prev" else 1)
+        elif key in {"up", "down", "prev", "next", "page_up", "page_down"}:
+            count = len(self.rows())
+            step = count if self.page == "settings" else 5
+            change = {"up": -1, "down": 1, "prev": -step, "next": step, "page_up": -5, "page_down": 5}[key]
+            self.index = max(0, min(count - 1, self.index + change))
             self.message("")
         elif key == "accept":
             self._activate(self.selected.key)
-        elif self.page == "home" and self.snapshot:
+        elif self.page == "home":
             if key == "settings":
                 self.go("settings")
             elif key == "diagnostics" and self.selected.key.startswith("profile:"):
                 self.diagnostic_id = self.selected.key[8:]
                 self.request("get_diagnostics", self.diagnostic_id)
+
+    def _change_launch(self, key: str, step: int) -> None:
+        if key == "launch_animation":
+            index = (ANIMATIONS.index(self.launch.animation) + step) % len(ANIMATIONS)
+            updated = replace(self.launch, animation=ANIMATIONS[index])
+        else:
+            updated = replace(self.launch, sound=not self.launch.sound)
+        try:
+            updated.save()
+        except OSError:
+            self.message(self.tr("Не удалось сохранить настройку.", "Could not save preference."), warning=True)
+            return
+        self.launch = updated
+        self.message("")
 
     def _settings(self, key: str) -> None:
         settings = self.settings.copy()

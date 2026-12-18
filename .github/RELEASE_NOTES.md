@@ -1,33 +1,33 @@
-## V-Deck 0.5.0-alpha.3 для Steam Deck
+## V-Deck 0.5.0-alpha.4 для Steam Deck
 
-**[Скачать единый установщик для SteamOS](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.3/V-Deck-v0.5.0-alpha.3-Setup.run)** · [Скриншоты обоих интерфейсов](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.3/README.md#скриншоты) · [SHA-256](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.3/SHA256SUMS.txt)
+**[Скачать Setup.run для SteamOS x86-64](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.4/V-Deck-v0.5.0-alpha.4-Setup.run)** · [Контрольные суммы](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.4/SHA256SUMS.txt) · [Инструкция и проверка на консоли](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.4/TESTING-0.5.0.md)
 
-**Исправили ошибку установки `Legacy profiles must be private`.** Если она появилась в alpha.2, скачайте новый **Setup.run** и повторите установку. Сохраните старый плагин и права на его папки. Установщик сам перенесёт совместимые профили, в том числе когда часть файлов принадлежит пользователю SteamOS.
+### Две заставки для приложения из библиотеки Steam
 
-Аккаунт Steam выбирается для ярлыка. Для второго и третьего аккаунта повторите запуск с `--sync` при закрытом Steam. Приложение из библиотеки работает без Decky Loader, а с панелью делит один сеанс VPN.
+- По умолчанию при запуске играет «Призма» со звуком (2 с). Нажмите **A** или коснитесь экрана, чтобы пропустить заставку. Это не меняет состояние VPN.
+- В приложении нажмите **Y → Заставка**. Кнопкой **A** или стрелками **← →** выберите «Призму», «Затмение» (2,2 с) или «Выкл.». Изменения вступят в силу при следующем запуске.
+- **Звук заставки** отключается отдельно. Если отключить саму заставку, звук тоже не проиграется. Выбор звука сохранится.
+- При выходе из сна и открытии боковой панели Decky заставка не повторяется. Пока идёт анимация, приложение запрашивает состояние VPN.
 
-![Приложение V-Deck в режиме игры на тестовом стенде с демонстрационными данными](https://raw.githubusercontent.com/GoldDGaro/V-Deck/v0.5.0-alpha.3/docs/screenshots/library-home.png)
+![Заставка и звук в настройках приложения V-Deck](https://raw.githubusercontent.com/GoldDGaro/V-Deck/v0.5.0-alpha.4/docs/screenshots/library-settings.png)
 
-*Главный экран приложения 0.5.0-alpha.2 на тестовом стенде с демонстрационными данными.*
+*Экран настроек на тестовом стенде с демонстрационными данными.*
 
-Если перенос не прошёл проверку, можно отменить установку или продолжить без переноса. Старые файлы останутся на месте. Если нет исходных конфигураций или ключей для повторного импорта, выберите «Нет».
+### Обновление с alpha.3
 
-### Установка и проверка
+1. Сохраните копию конфигураций, отключите VPN и закройте V-Deck. В режиме рабочего стола скачайте установщик, затем полностью выйдите из Steam.
+2. Сверьте SHA-256. Откройте файл в Dolphin или выполните в Konsole `sh ~/Downloads/V-Deck-v0.5.0-alpha.4-Setup.run` от обычного пользователя. Понадобится пароль администратора.
+3. Оставьте выбранным **приложение в библиотеке Steam**. Если пользуетесь боковой панелью, оставьте и **панель Decky Loader**. Установщик сохраняет профили общей службы. Отдельный ZIP предназначен для установки только плагина в прежнем режиме.
+4. Вернитесь в игровой режим. Проверьте звук и плавность обеих заставок, пропуск кнопкой A и сохранение настроек после перезапуска.
 
-1. Сохраните исходные конфигурации отдельно, отключите VPN и полностью выйдите из Steam в Desktop Mode.
-2. Сверьте SHA-256 с `SHA256SUMS.txt`. Запустите `sh ~/Downloads/V-Deck-v0.5.0-alpha.3-Setup.run` от обычного пользователя. Выберите приложение, панель или оба интерфейса. Для установки службы понадобится пароль администратора. Если выбрана панель, понадобится установленный Decky Loader.
-3. Вернитесь в Gaming Mode. Если установили оба интерфейса, подключитесь из библиотеки, закройте окно кнопкой B и отключите VPN через панель. Повторите в обратном порядке. Проверьте состояние после сна и обрыва Wi-Fi.
-
-Это тестовая сборка. При первом переходе установщик копирует поддерживаемые данные предыдущей версии. Обновляйте общую установку следующим Setup. [Отдельный ZIP](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.3/V-Deck-v0.5.0-alpha.3.zip) предназначен для прежнего режима Decky без общей службы. Архив `-source.zip` содержит исходники. Не публикуйте ключи, конфигурации и журналы.
-
-[Инструкция и проверка на консоли](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.3/TESTING-0.5.0.md)
+Предварительная версия для проверки на Steam Deck. При отсутствии системного декодера WebP сразу откроется меню. Если аудиоустройство недоступно, заставка пройдёт без звука.
 
 ## English
 
-This fixes `Legacy profiles must be private` during migration from Decky. Rerun the new Setup without removing your plugin or changing file permissions. The Steam account selection is for the shortcut only. With Steam closed, run Setup with `--sync` to add another account. If migration cannot proceed, choose No unless you have your original files or keys for re-import. Both choices preserve the original files.
+**[Download the SteamOS x86-64 installer](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.4/V-Deck-v0.5.0-alpha.4-Setup.run)** · [Checksums](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.4/SHA256SUMS.txt) · [Installation guide](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.4/README.md#english)
 
-[Download the unified installer](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.3/V-Deck-v0.5.0-alpha.3-Setup.run). Back up your profiles, disconnect the VPN and exit Steam in Desktop Mode. Check SHA-256 against `SHA256SUMS.txt`. Run `sh ~/Downloads/V-Deck-v0.5.0-alpha.3-Setup.run` as your regular user. Select the Steam Library app, the Decky panel or both. Setup needs administrator authorization to install the shared service. Only the panel requires Decky Loader.
+Launch V-Deck from the Steam Library. Press **Y → Startup animation** to choose **Prism** (2 s, default), **Eclipse** (2.2 s), or **Off**. Sound is on by default and can be muted separately. Press **A** or tap to skip. The intro does not replay on wake or when opening Decky. Without a system WebP decoder the app opens the menu immediately.
 
-If you installed both interfaces, connect from the library in Gaming Mode, close the app with B and disconnect from the panel. Test the reverse direction and recovery after suspend and Wi-Fi loss. This alpha needs on-device testing. Keep your original profiles. Use the next Setup for shared installations. The separate plugin ZIP retains the legacy Decky installation mode. Keep keys, profiles and logs private.
+To upgrade from alpha.3, back up your configurations, disconnect the VPN, close V-Deck and exit Steam in Desktop Mode. Verify the checksum, then run `sh ~/Downloads/V-Deck-v0.5.0-alpha.4-Setup.run` as your regular user. Keep the Steam Library app selected, along with the Decky panel if you use it. Setup preserves shared profiles. The plugin-only ZIP does not include the animations.
 
-[Installation and limitations](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.3/README.md#english) · [License](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.3/LICENSE)
+This pre-release needs testing on Steam Deck. Please check playback, sound, skipping and saved preferences. Keep keys, configurations and logs private.
