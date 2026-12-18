@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>V-Deck</title>
+  <defs>
+    <linearGradient id="body" x2=".85" y2="1">
+      <stop stop-color="#234563"/>
+      <stop offset="1" stop-color="#0b1829"/>
+    </linearGradient>
+    <linearGradient id="link" x1="0" y1="0" x2="1" y2=".7">
+      <stop stop-color="#43c4ff"/>
+      <stop offset="1" stop-color="#4bf5be"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#body)"/>
+  <path d="M23 36 64 19l41 17v22c0 25-20 41-41 52C43 99 23 83 23 58Z"
+        fill="#10273c" stroke="url(#link)" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M43 48 64 81 85 48" stroke="url(#link)" stroke-width="11" stroke-linecap="round"
+        stroke-linejoin="round" fill="none"/>
+  <circle cx="43" cy="48" r="7" fill="#f0faff"/>
+  <circle cx="85" cy="48" r="7" fill="#f0faff"/>
+</svg>

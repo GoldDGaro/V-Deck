@@ -4,7 +4,21 @@
 
 V-Deck treats every imported configuration as hostile. Import validation must not execute configuration directives, follow symlinks outside the selected directory, copy absolute/traversal paths, or write to paths selected by the profile. OpenVPN hooks, plugins, user-supplied management settings, logging/output files, and other command-capable directives are rejected.
 
-The plugin runs with elevated privileges. Network cleanup is therefore ownership-scoped:
+The unified installer runs the network service as root and the Steam and Decky clients as the selected desktop user.
+A direct legacy Decky ZIP still requires the root flag. The unified installer keeps binaries and profiles under
+/var/lib/v-deck, with private credentials separate from application files. It imports private root-owned profile trees
+once and leaves original user data in place. Uninstall retains those profiles.
+
+Local clients send requests over a Unix socket. Linux peer credentials restrict access to the installing desktop UID
+and root. Any process with that UID can request VPN operations. The service accepts explicit operations only, reads
+bounded imports by value and keeps the user's home inaccessible in the systemd unit. Setup manages the Steam shortcut
+as the desktop user. It skips Steam database edits when Steam is running or no unique account is selected.
+
+Only run trusted installer builds. Verify the release digest before opening the installer. The internal file list
+detects damaged payloads but cannot authenticate the package publisher. The shared service cannot install arbitrary
+ZIPs or update itself through its local socket. Apply a matching Setup package to update both interfaces.
+
+Network cleanup is ownership-scoped.
 
 - interface names must match `vdeck-[0-9a-f]{8}`;
 - routes are created and deleted with protocol marker `186`;
@@ -14,7 +28,7 @@ The plugin runs with elevated privileges. Network cleanup is therefore ownership
 
 Secrets live in connection credential/config files with mode `0600` under directories with mode `0700`. They are not stored in shared metadata or passed on process command lines. Log and report sanitizers redact WireGuard keys, OpenVPN inline keys/certificates, passwords, tokens, and common credential forms. Public IPs are masked in exported reports.
 
-## In-plugin updates
+## In-plugin updates for the standalone Decky ZIP
 
 Manual checks read the public GitHub Releases API for `GoldDGaro/V-Deck` over HTTPS. Only newer versions with the exact installer filename and a GitHub SHA-256 digest are eligible. V-Deck rechecks GitHub metadata at download time, validates file size, SHA-256, plugin identity, version, archive paths, CRCs and available space. It then revalidates the cached ZIP offline against that selection before disconnecting the explicitly confirmed VPN session. If that session has changed, the request is rejected. The hash and ZIP both come from GitHub. This verifies integrity and still requires trust in the repository and its release process.
 

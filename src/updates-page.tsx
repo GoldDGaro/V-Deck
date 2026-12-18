@@ -126,6 +126,7 @@ function DownloadProgress({
 
 export function UpdatesPage({
   version,
+  managed = false,
   prereleases,
   disconnected,
   connectedId,
@@ -138,6 +139,7 @@ export function UpdatesPage({
   onBack,
 }: {
   version?: string;
+  managed?: boolean;
   prereleases: boolean;
   disconnected: boolean;
   connectedId?: string;
@@ -157,7 +159,7 @@ export function UpdatesPage({
   const visible = usePanelVisible() !== false;
   const panel = useRef(0);
   const text = updateText[language];
-  const installer = hasInstaller();
+  const installer = !managed && hasInstaller();
   const release = "release" in state ? state.release : undefined;
   const downloading = state.step === "downloading";
   const resumed = downloading && state.resumed;
@@ -492,7 +494,7 @@ export function UpdatesPage({
                   )}{" "}
                   {release.version}
                 </strong>
-                {downloading ? (
+                {managed ? null : downloading ? (
                   <DownloadProgress
                     release={release}
                     received={state.received}
@@ -513,7 +515,13 @@ export function UpdatesPage({
                   !downloading &&
                   !disconnected &&
                   !connectedId && <div>{t(language, "updateVPN")}</div>}
-                {!installer && (
+                {managed && (
+                  <div>
+                    {t(language, "updateShared")} V-Deck-v{release.version}
+                    -Setup.run
+                  </div>
+                )}
+                {!managed && !installer && (
                   <div>
                     {t(language, "updateInstaller")} V-Deck-v{release.version}
                     .zip

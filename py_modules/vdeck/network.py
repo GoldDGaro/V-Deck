@@ -236,8 +236,10 @@ class NetworkInspector:
         dev = re.search(r"\bdev\s+(\S+)", result.stdout)
         return (via.group(1) if via else None, dev.group(1) if dev else None)
 
-    async def tunnel_mtu(self, endpoints: list[str], explicit: int | None, *, ipv6: bool) -> int:
-        """Use the endpoint route/link MTU minus WG encapsulation, as wg-quick does."""
+    async def tunnel_mtu(
+        self, endpoints: list[str], explicit: int | None, *, ipv6: bool, transport_padding: int = 0
+    ) -> int:
+        """Allow for WireGuard headers and any fixed AmneziaWG transport padding."""
         if explicit is not None:
             return explicit
         limits: list[int] = []
@@ -255,7 +257,7 @@ class NetworkInspector:
                 link_mtu = re.search(r"\bmtu\s+(\d+)", link.stdout)
                 if link.returncode == 0 and link_mtu:
                     limits.append(int(link_mtu[1]))
-        mtu_value = min(limits) - 80 if limits else 1420
+        mtu_value = min(limits, default=1500) - 80 - transport_padding
         if mtu_value < (1280 if ipv6 else 576):
             raise VDeckError("TUNNEL_MTU_UNSUPPORTED", "Underlay MTU is too small for the configured tunnel family")
         LOGGER.info(

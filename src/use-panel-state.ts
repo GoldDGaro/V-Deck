@@ -22,6 +22,7 @@ export function usePanelState() {
   const visible = usePanelVisible() !== false;
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [statusUnavailable, setStatusUnavailable] = useState(false);
+  const [coreError, setCoreError] = useState("");
   const lastEvent = useRef<string | null>(null);
   const snapshotRequest = useRef(0);
   const lastAppliedSnapshot = useRef(0);
@@ -34,6 +35,13 @@ export function usePanelState() {
     const request = ++snapshotRequest.current;
     try {
       const response = await getSnapshot();
+      if (request > lastAppliedSnapshot.current) {
+        setCoreError(
+          !response.success && response.code?.startsWith("CORE_")
+            ? response.code
+            : "",
+        );
+      }
       ensureSuccess(response);
       if (request > lastAppliedSnapshot.current) {
         lastAppliedSnapshot.current = request;
@@ -83,10 +91,12 @@ export function usePanelState() {
     poll();
     document.addEventListener("visibilitychange", onVisible);
     addEventListener("vpn_event", onChange);
+    addEventListener("state_changed", onChange);
     return () => {
       window.clearTimeout(queued);
       document.removeEventListener("visibilitychange", onVisible);
       removeEventListener("vpn_event", onChange);
+      removeEventListener("state_changed", onChange);
     };
   }, [refresh, visible]);
 
@@ -133,6 +143,7 @@ export function usePanelState() {
   return {
     snapshot,
     statusUnavailable,
+    coreError,
     language,
     busy,
     error,

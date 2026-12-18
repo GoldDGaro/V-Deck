@@ -9,6 +9,7 @@ import test_runtime_pipeline as pipeline
 from vdeck.backends.wireguard import effective_routes
 from vdeck.errors import VDeckError
 from vdeck.network import NetworkInspector
+from vdeck.parsers import awg_transport_padding
 from vdeck.runner import CommandResult
 
 
@@ -104,7 +105,7 @@ class IpFamilyPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.case.service.disconnect())["success"])
         self.assertFalse(self.case.system.routes)
 
-    async def test_underlay_mtu_is_used_by_real_backend(self):
+    async def test_underlay_mtu_reserves_s4_for_saved_awg_profile(self):
         cid = await self.import_dual_routes()
         original = self.case.system.run
 
@@ -117,7 +118,8 @@ class IpFamilyPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.case.system.run = run
         result = await self.case.service.connect(cid)
         self.assertTrue(result["success"], result)
-        self.assertTrue(any(c[:3] == ["ip", "link", "set"] and "1200" in c for c in self.case.system.calls))
+        # Route MTU 1280 minus 80 bytes for WireGuard and S4=50 from awg31.conf.
+        self.assertTrue(any(c[:3] == ["ip", "link", "set"] and "1150" in c for c in self.case.system.calls))
 
     def test_split_ipv6_and_ipv6_dns_are_not_silently_discarded(self):
         for routes, dns in ((["0.0.0.0/0", "fd00::/64"], []), (["0.0.0.0/0", "::/0"], ["fd00::53"])):
@@ -140,6 +142,25 @@ class MtuSelectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_route_mtu_limits_tunnel(self):
         inspector = self.inspector("198.51.100.1 dev wlan0 mtu 1280", "2: wlan0: <UP> mtu 1500")
         self.assertEqual(await inspector.tunnel_mtu(["198.51.100.1"], None, ipv6=False), 1200)
+
+    def test_transport_padding_handles_comments_and_older_profiles(self):
+        self.assertEqual(awg_transport_padding("[Interface]\ns4 = 50 # bytes\n[Peer]\nS4=90"), 50)
+        self.assertEqual(awg_transport_padding("[Interface]\nS1=10\n# S4 = 80"), 0)
+        for value in ("-100", "65536", "abc"):
+            with self.subTest(value=value), self.assertRaises(VDeckError) as error:
+                awg_transport_padding(f"[Interface]\nS4={value}")
+            self.assertEqual(error.exception.code, "CONFIG_MALFORMED")
+
+    async def test_awg_padding_preserves_manual_mtu_and_applies_to_fallback(self):
+        inspector = self.inspector("", "")
+        self.assertEqual(await inspector.tunnel_mtu([], 1300, ipv6=True, transport_padding=50), 1300)
+        self.assertEqual(await inspector.tunnel_mtu([], None, ipv6=True, transport_padding=50), 1370)
+
+    async def test_awg_padding_cannot_push_mtu_below_ipv6_minimum(self):
+        inspector = self.inspector("198.51.100.1 dev wlan0 mtu 1400", "2: wlan0: <UP> mtu 1500")
+        with self.assertRaises(VDeckError) as error:
+            await inspector.tunnel_mtu(["198.51.100.1"], None, ipv6=True, transport_padding=50)
+        self.assertEqual(error.exception.code, "TUNNEL_MTU_UNSUPPORTED")
 
     async def test_link_mtu_used_without_route_metric(self):
         inspector = self.inspector("198.51.100.1 dev wlan0", "2: wlan0: <UP> mtu 1492")

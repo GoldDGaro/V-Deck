@@ -2,7 +2,7 @@
 
 **VPN на Steam Deck из Gaming Mode.** [English](#english)
 
-V-Deck — плагин [Decky Loader](https://decky.xyz/) для управления VPN-подключениями.
+Управляйте одним VPN из библиотеки Steam и панели [Decky Loader](https://decky.xyz/). Можно установить любой из интерфейсов или оба сразу.
 Нужен собственный сервер или действующая подписка VPN-провайдера.
 V-Deck не предоставляет VPN-сервис и не является официальным приложением Amnezia.
 
@@ -37,15 +37,27 @@ OpenVPN с маршрутами и DNS только от server push не под
 
 ## Установка
 
+### Единый установщик 0.5.0-alpha.2
+
+1. Сохраните исходные конфигурации, отключите VPN и выйдите из Steam в Desktop Mode.
+2. Запустите `sh ~/Downloads/V-Deck-v0.5.0-alpha.2-Setup.run` от обычного пользователя. Выберите приложение Steam, интеграцию с Decky или оба интерфейса. Для установки потребуется пароль администратора.
+3. В Gaming Mode найдите V-Deck среди сторонних игр. В приложении A выполняет выбранное действие, B возвращает назад или закрывает окно, X открывает диагностику, Y открывает настройки. После закрытия приложения служба продолжает следить за VPN.
+
+Приложение использует системные Python 3.10+, SDL2 и Cairo. Для панели нужен Decky Loader в стандартном каталоге. Установщик копирует доступные профили и настройки V-Deck из предыдущей версии при первом переходе. Снятие галочки у установленного компонента убирает этот интерфейс. Для обновления общей службы и обоих интерфейсов запустите новый Setup. В этой альфе из Gaming Mode доступна проверка новых версий.
+
+[Пошаговая установка, регистрация ярлыка, проверка и удаление](TESTING-0.5.0.md)
+
+### Отдельный ZIP для Decky без общей службы
+
 1. Установите Decky Loader на Steam Deck.
 2. В разделе Assets нужного релиза скачайте **V-Deck-vX.Y.Z.zip**. Архив с суффиксом `-source` содержит исходники.
 3. Перед обновлением отключите VPN и сохраните исходные конфигурации.
 4. В Decky откройте Settings → Developer → установку плагина из ZIP.
 5. Откройте V-Deck → «Добавить VPN», нажмите «Выбрать файл конфигурации», проверьте протокол и имя, затем завершите импорт.
 
-### Обновления в Gaming Mode с версии 0.4.0-rc.1
+### Обновления в Gaming Mode при установке отдельного ZIP
 
-Если сейчас установлена 0.3.x, один раз установите `V-Deck-v0.4.0-rc.1.zip` через Decky. Дальше можно обновляться без магазина Decky и режима рабочего стола.
+Этот режим предназначен для установки только плагина. Переход на общую службу выполняется через Setup.
 
 1. Откройте **V-Deck → Настройки → Обновления**. Если хотите получать тестовые сборки, включите **Предварительные версии**. По умолчанию V-Deck предлагает только стабильные версии.
 2. Нажмите **Проверить обновления**. Если установлена последняя тестовая сборка, новых версий пока не будет.
@@ -66,7 +78,7 @@ V-Deck обращается к GitHub только по запросу. GitHub �
 - Пинг на карточке относится к текущему сеансу. Через две минуты без нового замера значение скрывается. Для Xray ICMP недоступен. Счётчики трафика относятся к интерфейсу VPN. В настройках можно выбрать все уведомления Decky, только ошибки (по умолчанию) или отключить их.
 - В «Amnezia Premium» список сохранённых подписок и стран открывается локально. Запрос новой конфигурации может занять слот устройства. Дата обновления относится к конфигурации. Срок оплаты подписки плагин не определяет. Удаление профиля сохраняет ключ. Удаление подписки с Deck удаляет также профиль и ключ из хранилища плагина. Исходный файл и подписка у провайдера сохраняются.
 
-[Проверка сборки на устройстве и сетевой стенд](TESTING-0.4.0.md)
+[Проверка отдельного плагина 0.4 и сетевой стенд](TESTING-0.4.0.md)
 
 Docker и отдельная установка VPN-клиентов на Steam Deck не нужны: бинарники входят
 в ZIP, Python предоставляет Decky. Плагину необходимы повышенные права для управления сетью.
@@ -93,7 +105,7 @@ Docker используется только при сборке/CI.
 
 ## English
 
-**V-Deck** manages VPN connections in Steam Deck Gaming Mode through Decky Loader.
+**V-Deck** controls one VPN from your Steam Library and the optional Decky Loader panel.
 Bring your own server configuration or valid provider subscription. V-Deck is not
 a VPN service or an official Amnezia application.
 
@@ -107,13 +119,29 @@ optional Kill Switch, diagnostics, manual external IPv4 checks and RU/EN UI.
 Only one VPN is active. Disconnect before changing a Premium country.
 Pre-add Premium location latency measurement is not supported.
 
+### Unified setup for SteamOS x86-64
+
+Back up your profiles and disconnect the VPN. In Desktop Mode exit Steam and run
+`sh ~/Downloads/V-Deck-v0.5.0-alpha.2-Setup.run` as the desktop user. Choose the Steam Library app,
+the Decky panel, or both. The graphical installer uses KDialog or Zenity and requests administrator access.
+For terminal installation use `--components library decky`. Omit either component to remove it.
+The library app uses system Python 3.10+, SDL2 and Cairo. The panel needs Decky under ~/homebrew.
+
+Both interfaces share one system service. Closing the app or unloading the panel keeps the VPN running.
+Use A to select, B to go back or close the app, X for diagnostics and Y for settings.
+If Steam was running, exit Steam and repeat with `--sync` to register the shortcut.
+The unified build checks GitHub on request. Apply an update by running the new Setup.
+Use `--remove` to remove the service and both interfaces while retaining profiles.
+
+### Separate plugin ZIP for Decky-only operation
+
 Install the **V-Deck-vX.Y.Z.zip** release asset through Decky's Developer ZIP installer. Disconnect
 and keep your original profiles before updating. Source ZIPs are not installers.
 VPN clients are bundled; Docker is build-only and is not needed on Steam Deck.
 
-### In-game updates from 0.4.0-rc.1 onward
+### In-game updates for direct ZIP installations
 
-Install `V-Deck-v0.4.0-rc.1.zip` once through Decky when upgrading from 0.3.x. For subsequent updates, open **V-Deck → Settings → Updates** and choose **Check for updates**. Enable **Include pre-releases** for preview builds. Select **Download** to fetch and verify the ZIP using the current connection. You can cancel or retry. Select **Install** or **Disconnect VPN and install**. Confirming disconnection restores direct network access and may interrupt an online game. Cancelling the subsequent Decky prompt leaves the VPN off. You can retry offline during the same plugin session. Check the new version after reload.
+Open **V-Deck → Settings → Updates** and choose **Check for updates**. Enable **Include pre-releases** for preview builds. Select **Download** to fetch and verify the ZIP using the current connection. You can cancel or retry. Select **Install** or **Disconnect VPN and install**. Confirming disconnection restores direct network access and may interrupt an online game. Cancelling the subsequent Decky prompt leaves the VPN off. You can retry offline during the same plugin session. Check the new version after reload.
 
 GitHub receives the public IP and V-Deck version only when checking or downloading an update. Profiles and keys stay local. The updater uses Decky Loader 3.3.1's internal installer. If unavailable, use the Developer ZIP installer. No store listing is required.
 

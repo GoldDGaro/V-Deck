@@ -28,6 +28,7 @@ INSTALL_FILES = {
     "THIRD_PARTY_NOTICES.md",
     "CHANGELOG.md",
     "TESTING-0.4.0.md",
+    "TESTING-0.5.0.md",
     "backend/versions.json",
     "backend/NATIVE_BUILD.md",
     "backend/premium/BUILD.md",
@@ -100,6 +101,36 @@ def build_install(path: Path) -> None:
             _write_file(archive, source, name, mode)
 
 
+def build_setup(path: Path, install: Path) -> None:
+    """Emit a shell-launchable Python zipapp for the standard SteamOS host."""
+    path.write_bytes(b'#!/bin/sh\nexec /usr/bin/python3 -I -B "$0" "$@"\nexit 1\n')
+    with zipfile.ZipFile(install) as payload, zipfile.ZipFile(path, "a") as archive:
+        hashes = {}
+
+        def add(name: str, data: bytes) -> None:
+            info = zipfile.ZipInfo(name, EPOCH)
+            info.create_system = 3
+            info.external_attr = (stat.S_IFREG | 0o644) << 16
+            archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+            if name.startswith("V-Deck/"):
+                hashes[name] = hashlib.sha256(data).hexdigest()
+
+        add("__main__.py", (PROJECT / "setup/installer.py").read_bytes())
+        add("vdeck/__init__.py", b"")
+        add("vdeck/steam_entry.py", (PROJECT / "py_modules/vdeck/steam_entry.py").read_bytes())
+        for item in payload.namelist():
+            add(item, payload.read(item))
+        for filename, target in (
+            ("setup/launch.py", "launch.py"),
+            ("setup/v-deck", "bin/v-deck"),
+            ("setup/v-deck.service", "v-deck.service"),
+            ("assets/v-deck.svg", "assets/v-deck.svg"),
+        ):
+            add(f"V-Deck/{target}", (PROJECT / filename).read_bytes())
+        add("files.json", json.dumps(hashes, sort_keys=True).encode())
+    path.chmod(0o755)
+
+
 def build_source(path: Path, research: Path) -> None:
     with zipfile.ZipFile(path, "w", allowZip64=True) as archive:
         for source in _iter_files(PROJECT, excluded_parts=PROJECT_SOURCE_EXCLUDED_PARTS):
@@ -138,11 +169,13 @@ def main() -> int:
     version = json.loads((PROJECT / "package.json").read_text(encoding="utf-8"))["version"]
     install = arguments.output_dir / f"V-Deck-v{version}.zip"
     source = arguments.output_dir / f"V-Deck-v{version}-source.zip"
+    setup = arguments.output_dir / f"V-Deck-v{version}-Setup.run"
     build_install(install)
+    build_setup(setup, install)
     build_source(source, arguments.research_dir)
     sums = arguments.output_dir / "SHA256SUMS.txt"
     sums.write_text(
-        f"{_sha256(install)}  {install.name}\n{_sha256(source)}  {source.name}\n",
+        f"{_sha256(install)}  {install.name}\n{_sha256(source)}  {source.name}\n{_sha256(setup)}  {setup.name}\n",
         encoding="utf-8",
         newline="\n",
     )
@@ -150,6 +183,8 @@ def main() -> int:
         "version": version,
         "install": install.name,
         "source": source.name,
+        "setup": setup.name,
+        "setup_sha256": _sha256(setup),
         "install_sha256": _sha256(install),
         "source_sha256": _sha256(source),
         "source_date_epoch": os.environ.get("SOURCE_DATE_EPOCH", "2026-08-31T00:00:00Z"),

@@ -45,3 +45,31 @@ The recipe pins the Dockerfile frontend and Alpine by digest, verifies the Go ar
 `amneziawg-go-version.patch` changes only the stale upstream version string. The `amneziawg-tools-bundled-uapi.patch` and `wireguard-tools-bundled-uapi.patch` files make generic Linux builds use the pinned UAPI from each source tag instead of an older build-host kernel header. `openvpn-static-autotools.patch` applies `-all-static` directly to the OpenVPN executable target. `wolfssl-openvpn-cmake.patch` and `openvpn-static-cmake.patch` are inputs for the alternative Zig/CMake cross-build used for the bundled release files.
 
 Docker CI and bundled binaries may have different byte hashes because they use different compilers and build paths. SHA-256 values in `versions.json` are authoritative for bundled files; CI independently verifies their ELF structure, architecture, absence of an interpreter/`DT_NEEDED`, and manifest hashes.
+
+## AmneziaWG integration and resource checks
+
+Run these commands from the repository root as root in a disposable Linux VM with TUN,
+veth, Python 3.10+, iproute2 and ping. The tests use private network namespaces
+and generated peers. They do not contact the subscription service.
+
+```sh
+export PYTHONPATH=py_modules:tests
+python3 tests/awg_resume_lab.py
+python3 tests/awg_premium_lab.py
+python3 tests/awg_benchmark.py --old /path/to/previous/amneziawg-go
+```
+
+The first two commands default to the shipped client and server. Pass `--peer`
+to test a different server version. The resume lab changes the simulated clock
+gap, drops the underlying veth link and simulates a network notification on return.
+It also checks full-size ICMP traffic over a tunnel with 50 bytes of S4 padding.
+The Premium lab uses local gateway responses and verifies live tunnel settings.
+
+For the benchmark, compile both clients for the same architecture with the pinned
+Go toolchain and the Dockerfile flags. Use `--awg` and `--new` to supply native
+builds outside x86-64. The server always uses the newer executable. Four pairs
+alternate execution order. Each client gets a fresh process, a one-second warmup,
+four idle seconds and a 48 MiB TCP download paced at 8 MiB/s. The receiver checks
+every block. CPU comes from the client's user and system ticks relative to one core.
+RSS is sampled from smaps_rollup every 100 ms. Report medians and inspect individual
+trials for peaks. The measurement excludes the server, Python service and both UIs.

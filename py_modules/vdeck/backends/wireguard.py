@@ -16,7 +16,7 @@ from ..errors import VDeckError
 from ..logging_utils import safe_exception_details
 from ..models import ConnectionMetadata, RuntimeState
 from ..network import Ipv6Guard, RouteRecord, first_success, interface_name
-from ..parsers import ParsedConfig, validate_wireguard_network
+from ..parsers import ParsedConfig, awg_transport_padding, validate_wireguard_network
 from ..runner import OwnedProcess
 from .base import VPNBackend
 
@@ -284,6 +284,9 @@ class WireGuardBackend(VPNBackend):
         runtime.endpoint_cache = endpoint_cache = selected_endpoints
         self.context.store.save_runtime(runtime)
         resolved_config = resolved_wireguard_config((directory / "config").read_text(encoding="utf-8"), endpoint_cache)
+        transport_padding = 0
+        if self.protocol_id == "amneziawg" and info.get("mtu") is None:
+            transport_padding = awg_transport_padding(resolved_config)
         interface = interface_name(metadata.id)
         # Refuse resources we did not create in this attempt. In particular,
         # upstream UAPIOpen may otherwise unlink an unrelated/stale socket.
@@ -312,7 +315,10 @@ class WireGuardBackend(VPNBackend):
                 family = "-6" if ":" in str(address) else "-4"
                 await self.context.runner.run(["ip", family, "address", "replace", str(address), "dev", interface])
             mtu = await self.context.inspector.tunnel_mtu(
-                self.endpoint_addresses(runtime), info.get("mtu"), ipv6=any(":" in value for value in addresses)
+                self.endpoint_addresses(runtime),
+                info.get("mtu"),
+                ipv6=any(":" in value for value in addresses),
+                transport_padding=transport_padding,
             )
             await self.context.runner.run(["ip", "link", "set", "dev", interface, "mtu", str(mtu), "up"])
             self.logger.info("interface configured interface=%s addresses=%d mtu=%s", interface, len(addresses), mtu)

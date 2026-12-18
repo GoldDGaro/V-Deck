@@ -1,0 +1,26 @@
+# Managed by the V-Deck installer
+[Unit]
+Description=V-Deck VPN service
+After=NetworkManager.service
+Wants=NetworkManager.service
+RequiresMountsFor=/var/lib/v-deck
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 -I -B /var/lib/v-deck/app/launch.py core @UID@
+WorkingDirectory=/var/lib/v-deck/app
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin
+RuntimeDirectory=v-deck
+RuntimeDirectoryMode=0755
+UMask=0077
+Restart=on-failure
+RestartSec=4
+KillMode=mixed
+TimeoutStopSec=55
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

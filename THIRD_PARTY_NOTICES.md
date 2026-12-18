@@ -23,7 +23,7 @@ Build instructions and provenance: `backend/premium/BUILD.md` in the source arch
 
 | Project | Pinned version | License | Use / linking | Binary and source obligations | Included notice |
 |---|---:|---|---|---|---|
-| [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go) | `v3.1.20260828` | MIT | Separate bundled userspace AWG executable, static Go binary | Preserve MIT notice; source offered for reproducibility | `licenses/amneziawg-go-MIT.txt` |
+| [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go) | `v3.1.20261116` | MIT | Separate bundled userspace AWG executable, static Go binary | Preserve MIT notice; source offered for reproducibility | `licenses/amneziawg-go-MIT.txt` |
 | [amneziawg-tools](https://github.com/amnezia-vpn/amneziawg-tools) | `v3.1.20260812` | GPL-2.0-only | Separate bundled `awg` executable, static musl | GPL copy plus complete corresponding source/build scripts must accompany binaries | `licenses/amneziawg-tools-GPL-2.0.txt` |
 | [wireguard-go](https://git.zx2c4.com/wireguard-go/) | `0.0.20250522` | MIT | Separate bundled WireGuard userspace fallback, static Go binary | Preserve MIT notice; source offered for reproducibility | `licenses/wireguard-go-MIT.txt` |
 | [wireguard-tools](https://git.zx2c4.com/wireguard-tools/) | `v1.0.20260223` | GPL-2.0-only | Separate bundled `wg` executable, static musl | GPL copy plus complete corresponding source/build scripts must accompany binaries | `licenses/wireguard-tools-GPL-2.0.txt` |

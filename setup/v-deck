@@ -1,0 +1,4 @@
+#!/bin/sh
+# Use SteamOS libraries. Keep Steam Input, XWayland and the active session environment.
+unset LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONHOME
+exec /usr/bin/python3 -I -B /var/lib/v-deck/app/launch.py library

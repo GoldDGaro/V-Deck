@@ -14,6 +14,10 @@ from pathlib import Path, PurePosixPath
 from elf_audit import ElfError, audit
 
 REQUIRED = {
+    "V-Deck/TESTING-0.5.0.md",
+    "V-Deck/py_modules/vdeck/core.py",
+    "V-Deck/py_modules/vdeck/ipc.py",
+    "V-Deck/py_modules/vdeck/ipc_files.py",
     "V-Deck/backend/NATIVE_BUILD.md",
     "V-Deck/backend/premium/BUILD.md",
     "V-Deck/main.py",

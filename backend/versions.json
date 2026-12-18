@@ -26,8 +26,8 @@
       "commit": "d2758a023cd7f4174a5a5fa4ff66e487d4342ba0"
     },
     "amneziawg-go": {
-      "tag": "v3.1.20260828",
-      "commit": "b5928efb6ca19f0153958460c3d141f04abc5c2e"
+      "tag": "v3.1.20261116",
+      "commit": "08fe3d33bbb116be09a6183d02609311b8b0c9e8"
     },
     "amneziawg-tools": {
       "tag": "v3.1.20260812",
@@ -64,8 +64,8 @@
       "archive_sha256": "23cd9af937744d97776ee35ecad4972cf4b2109d1e0fe6be9930467608f7c8ae"
     },
     "amneziawg-go": {
-      "version": "v3.1.20260828",
-      "binary_sha256": "1bcfbc0e24e431d20e284699d8a9b4acd22df8072c6731707699f7b009d65eaa"
+      "version": "v3.1.20261116",
+      "binary_sha256": "82047f339ffa5269361df9ac3b86015cba925112367cb57277091490dba6dfa3"
     },
     "awg": {
       "version": "v3.1.20260812",

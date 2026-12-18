@@ -1,23 +1,23 @@
-## Установка на Steam Deck
+## V-Deck 0.5.0-alpha.2 для Steam Deck
 
-**Скачайте `V-Deck-v0.4.0-rc.1.zip`** в разделе Assets. Сохраните исходные конфигурации отдельно и отключите VPN перед первой установкой. В Gaming Mode откройте **Decky → Settings → Developer → Install Plugin from ZIP File** и выберите архив. Если раздел скрыт, включите Developer Mode в настройках Decky. Архив с суффиксом `-source` содержит исходный код.
+Обновили AmneziaWG Go до `v3.1.20261116`. Автоматический MTU учитывает S4, чтобы крупные пакеты помещались в туннель. При обновлении с alpha.1 отключите VPN и ещё раз выберите нужные интерфейсы в установщике.
 
-## Что проверить в RC
+Скачайте **V-Deck-v0.5.0-alpha.2-Setup.run**. Установщик позволяет выбрать приложение из библиотеки Steam, панель Decky Loader или оба интерфейса. У них общие профили, настройки и подключение. После закрытия приложения VPN продолжает работать.
 
-- В **V-Deck → Настройки → Обновления** включите «Предварительные версии» и нажмите «Проверить обновления». Пока нет более новой версии, сообщение об отсутствии обновлений ожидаемо.
-- Следующее обновление можно скачать через VPN. Видны размер ZIP, прогресс и кнопка отмены. После проверки SHA-256 выберите «Отключить VPN и установить» или «Установить». Отключение нужно подтвердить отдельно. При отмене в окне Decky VPN останется выключенным.
-- При закрытой панели полный опрос состояния приостанавливается. Восстановление VPN и уведомления продолжают работать.
-- Проверьте возврат кнопкой B, выбор языка и уведомлений, подтверждение Kill Switch и обновление диагностики после сна.
-- Исправлены блокировка обновления после неудачного подключения, устаревшее состояние после перезагрузки и ложное предупреждение о DNS.
+1. Сохраните исходные конфигурации отдельно, отключите VPN и полностью выйдите из Steam в Desktop Mode.
+2. Сверьте SHA-256 с `SHA256SUMS.txt`. Запустите `sh ~/Downloads/V-Deck-v0.5.0-alpha.2-Setup.run` от обычного пользователя. Для установки службы понадобится пароль администратора. Если выбрана панель, понадобится установленный Decky Loader.
+3. Вернитесь в Gaming Mode. Подключитесь из библиотеки, закройте окно кнопкой B и отключите VPN через панель. Повторите в обратном порядке. Проверьте состояние после сна и обрыва Wi-Fi.
 
-[Сценарий теста](https://github.com/GoldDGaro/V-Deck/blob/v0.4.0-rc.1/TESTING-0.4.0.md) · [Установка и ограничения](https://github.com/GoldDGaro/V-Deck/blob/v0.4.0-rc.1/README.md)
+Это тестовая сборка. При первом переходе установщик копирует поддерживаемые данные предыдущей версии. Обновляйте общую установку следующим Setup. Отдельный ZIP предназначен для прежнего режима Decky без общей службы. Архив `-source.zip` содержит исходники. Не публикуйте ключи, конфигурации и журналы.
+
+[Инструкция и проверка на консоли](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.2/TESTING-0.5.0.md)
 
 ## English
 
-Install **V-Deck-v0.4.0-rc.1.zip** once using Decky's Developer ZIP installer in Gaming Mode. Disconnect the VPN first and keep your original profiles. The `-source.zip` is for developers.
+This build updates AmneziaWG Go to `v3.1.20261116` and reserves S4 padding in automatic MTU selection. For an upgrade from alpha.1, disconnect and select the interfaces you want to keep.
 
-Under **Settings → Updates**, enable **Include pre-releases** to test the next build when available. Download through your current connection, cancel or retry, then confirm VPN disconnection and installation separately. Cancelling in Decky leaves the VPN off. This build also reduces background panel activity and improves controller navigation, diagnostics, reboot handling and error recovery.
+Download **V-Deck-v0.5.0-alpha.2-Setup.run**. Back up your profiles, disconnect the VPN and exit Steam in Desktop Mode. Check SHA-256 against `SHA256SUMS.txt`. Run `sh ~/Downloads/V-Deck-v0.5.0-alpha.2-Setup.run` as your regular user. Select the Steam Library app, the Decky panel or both. Setup needs administrator authorization to install the shared service. Only the panel requires Decky Loader.
 
-This is a test release for Steam Deck. The installer integration targets Decky Loader 3.3.1 and needs on-device testing. If unavailable, use the Developer ZIP installer. V-Deck runs with elevated privileges. Keep VPN keys, subscriptions, raw profiles and logs private.
+In Gaming Mode, connect from the library, close the app with B and disconnect from the panel. Test the reverse direction and recovery after suspend and Wi-Fi loss. This alpha needs on-device testing. Keep your original profiles. Use the next Setup for shared installations. The separate plugin ZIP retains the legacy Decky installation mode. Keep keys, profiles and logs private.
 
-[Checksums and corresponding source](https://github.com/GoldDGaro/V-Deck/releases/tag/v0.4.0-rc.1) · [License](https://github.com/GoldDGaro/V-Deck/blob/v0.4.0-rc.1/LICENSE)
+[Installation and limitations](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.2/README.md#english) · [License](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.2/LICENSE)

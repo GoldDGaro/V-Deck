@@ -83,6 +83,7 @@ export interface ProfileEvent {
 }
 
 export interface Snapshot {
+  managed?: boolean;
   version?: string;
   events?: ProfileEvent[];
   settings: Settings;

@@ -228,6 +228,18 @@ def _parse_sectioned(text: str) -> list[tuple[str, str, str, str]]:
     return parsed
 
 
+def awg_transport_padding(config: str) -> int:
+    """Read S4 from the actual setconf input, including profiles saved before 0.5."""
+    padding = 0
+    for section, key, value, _ in _parse_sectioned(config):
+        if section == "interface" and key.lower() == "s4":
+            match = re.fullmatch(r"\+?0*([0-9]{1,5})", value)
+            if not match or int(match[1]) > 65535:
+                raise VDeckError("CONFIG_MALFORMED", "Invalid AmneziaWG S4 padding")
+            padding = int(match[1])
+    return padding
+
+
 def _looks_like_key(value: str) -> bool:
     try:
         return len(base64.b64decode(value.strip(), validate=True)) == 32

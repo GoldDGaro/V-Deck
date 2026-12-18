@@ -9,7 +9,7 @@ import {
 import { useLayoutEffect, useRef, useState } from "react";
 import { BackPanel } from "./back-panel";
 import { deleteConnection, disconnect, renameConnection } from "./api";
-import { panelErrorMessage, t } from "./i18n";
+import { panelErrorMessage, rpcErrorMessage, t } from "./i18n";
 import { sortConnections, truncateName } from "./model";
 import { cardStyle, panelStyle, PanelAlert } from "./panel-ui";
 import { ImportDebugLog } from "./import-debug-log";
@@ -34,6 +34,7 @@ export function VDeckContent() {
   const {
     snapshot,
     statusUnavailable,
+    coreError,
     language,
     busy,
     error,
@@ -65,6 +66,22 @@ export function VDeckContent() {
   };
   const [premiumFile, setPremiumFile] = useState<[string, string]>();
   const back = () => navigate("main");
+  if (statusUnavailable && coreError) {
+    const locale =
+      snapshot?.resolved_language ??
+      (navigator.language?.startsWith("ru") ? "ru" : "en");
+    return (
+      <PanelSection title="V-Deck">
+        <PanelAlert message={rpcErrorMessage(locale, coreError)} />
+        <ButtonItem
+          layout="below"
+          onClick={() => void refresh().catch(() => undefined)}
+        >
+          {t(locale, "refresh")}
+        </ButtonItem>
+      </PanelSection>
+    );
+  }
   if (!snapshot) {
     return (
       <PanelSection title={t(language, "loading")}>
@@ -130,6 +147,7 @@ export function VDeckContent() {
       <UpdatesPage
         key={`${snapshot.version}/${!!snapshot.settings.update_prereleases}`}
         version={snapshot.version}
+        managed={snapshot.managed}
         prereleases={snapshot.settings.update_prereleases ?? false}
         disconnected={!statusUnavailable && isUpdateIdle(snapshot)}
         connectedId={

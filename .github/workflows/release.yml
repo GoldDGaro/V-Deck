@@ -31,6 +31,7 @@ jobs:
         run: |
           version=$(node -p "require('./package.json').version")
           python scripts/verify_release.py "release/V-Deck-v${version}.zip"
+          sh "release/V-Deck-v${version}-Setup.run" --check
           python scripts/verify_source.py "release/V-Deck-v${version}-source.zip"
       - uses: softprops/action-gh-release@v2
         with:
@@ -38,6 +39,7 @@ jobs:
           prerelease: true
           files: |
             release/V-Deck-v*.zip
+            release/V-Deck-v*-Setup.run
             release/SHA256SUMS.txt
             release/release-manifest.json
           body_path: .github/RELEASE_NOTES.md

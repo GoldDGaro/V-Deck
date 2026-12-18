@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+from vdeck.ipc import CoreClient, CoreServer
 from vdeck.models import Protocol
 from vdeck.service import VDeckService
 
@@ -81,7 +82,15 @@ async def exercise(channel, root):
     direct, _ = await asyncio.get_running_loop().create_datagram_endpoint(DirectDNS, local_addr=("127.0.0.1", 53))
     assert await service.inspector.dns_probe("lo", ["127.0.0.1"])
     profile = service.store.import_connection(Protocol.WIREGUARD, root / "lab.conf", "lab")
-    await manager.start(profile.id)
+    path = root / "core.sock"
+    core = CoreServer(service, os.geteuid(), path)
+    await core.start()
+    library, panel = CoreClient(path), CoreClient(path)
+    assert (await library.call("connect", profile.id))["success"]
+    del library
+    visible = await panel.call("get_snapshot")
+    assert visible["runtime"]["state"] == "CONNECTED" and visible["runtime"]["connection_id"] == profile.id
+    print("LAB library connected and closed, same active session visible in Decky", flush=True)
     runtime = service.store.load_runtime()
     assert runtime.state == "CONNECTED"
     assert await service.inspector.dns_probe(runtime.interface, ["10.99.0.1"])
@@ -106,7 +115,10 @@ async def exercise(channel, root):
     assert service.store.history()[-1]["kind"] == "recovered"
     assert await service.inspector.dns_probe(runtime.interface, ["10.99.0.1"])
     print("LAB peer outage and automatic recovery OK", flush=True)
-    await manager.stop()
+    assert (await panel.call("disconnect"))["success"]
+    assert (await CoreClient(path).call("get_snapshot"))["runtime"]["state"] == "DISCONNECTED"
+    await core.close()
+    print("LAB panel disconnected the same tunnel, state visible in reopened app", flush=True)
     assert service.store.load_runtime().state == "DISCONNECTED"
     assert not await service.inspector.interface_exists(runtime.interface)
     assert "10.99.0." not in run("ip", "route", "show")

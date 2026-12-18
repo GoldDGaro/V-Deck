@@ -6,6 +6,11 @@ const translations = {
     addVpn: "Add VPN",
     settings: "Settings",
     updates: "Updates",
+    updateShared:
+      "Use the unified installer to update the service and both interfaces together.",
+    coreOffline:
+      "VPN status unknown. Check the V-Deck service or run Setup again.",
+    coreMismatch: "Update both interfaces with the V-Deck installer.",
     prereleases: "Include pre-releases",
     checkUpdates: "Check for updates",
     checkingUpdates: "Checking GitHub…",
@@ -146,6 +151,11 @@ const translations = {
     addVpn: "Добавить VPN",
     settings: "Настройки",
     updates: "Обновления",
+    updateShared:
+      "Для обновления службы и интерфейсов запустите единый установщик.",
+    coreOffline:
+      "Состояние VPN неизвестно. Проверьте службу V-Deck или запустите установщик ещё раз.",
+    coreMismatch: "Обновите оба интерфейса через установщик V-Deck.",
     prereleases: "Предварительные версии",
     checkUpdates: "Проверить обновления",
     checkingUpdates: "Проверяем GitHub…",
@@ -296,6 +306,8 @@ export function t(language: Language, key: TranslationKey): string {
 }
 
 const stableErrorKeys: Record<string, TranslationKey> = {
+  CORE_UNAVAILABLE: "coreOffline",
+  CORE_INCOMPATIBLE: "coreMismatch",
   UPDATE_NETWORK: "updateNetwork",
   UPDATE_INVALID: "updateInvalid",
   UPDATE_CHANGED: "updateChanged",

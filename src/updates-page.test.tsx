@@ -141,6 +141,15 @@ afterEach(() => {
 });
 
 describe("GitHub update workflow in Gaming Mode", () => {
+  it("never replaces just the plugin in a shared installation", async () => {
+    open({ managed: true });
+    check();
+    await screen.findByText(/V-Deck-v0.4.1-Setup.run/);
+    expect(screen.queryByRole("button", { name: download })).toBeNull();
+    expect(rpc.downloadUpdate).not.toHaveBeenCalled();
+    expect(decky.requestInstall).not.toHaveBeenCalled();
+  });
+
   it("reads only local status on entry and checks GitHub on demand", async () => {
     rpc.getUpdateStatus.mockResolvedValueOnce({ ...ok, updated_from: "0.3.1" });
     rpc.checkUpdate.mockResolvedValueOnce(ok);
