@@ -39,6 +39,9 @@ REQUIRED = {
     "V-Deck/bin/premium-api",
     "V-Deck/py_modules/vdeck/premium.py",
     "V-Deck/py_modules/vdeck/updates.py",
+    "V-Deck/py_modules/vdeck/update-key.pem",
+    "V-Deck/py_modules/vdeck/managed_update.py",
+    "V-Deck/py_modules/vdeck/release_version.py",
     "V-Deck/licenses/Go-BSD-3-Clause.txt",
 }
 NATIVE = ("amneziawg-go", "awg", "wireguard-go", "wg", "openvpn", "xray", "premium-api")

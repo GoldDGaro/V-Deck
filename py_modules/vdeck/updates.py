@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 import threading
 import time
@@ -25,13 +26,17 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import __version__
-from .atomic import atomic_write_json, read_json
+from .atomic import atomic_write_bytes, atomic_write_json, read_json
 from .binaries import VERSIONS
 from .errors import VDeckError, ok
 from .external_ip import host_tls_context
+from .release_version import version_key as _version
 
 RELEASES = "https://api.github.com/repos/GoldDGaro/V-Deck/releases?per_page=100"
 DOWNLOADS = "https://github.com/GoldDGaro/V-Deck/releases/download"
+PUBLIC_KEY = Path(__file__).with_name("update-key.pem")
+SIGNATURE_SIZE = 384  # detached RSA-3072/SHA-256 signature
+SETUP_ENTRIES = {"__main__.py", "files.json", "vdeck/__init__.py", "vdeck/steam_entry.py", "vdeck/release_version.py"}
 MAX_METADATA = 3 * 1024 * 1024
 MAX_INSTALLER = 64 * 1024 * 1024
 MAX_EXTRACTED = 192 * 1024 * 1024
@@ -45,28 +50,10 @@ REQUIRED = {
     "V-Deck/py_modules/vdeck/service.py",
     *(f"V-Deck/bin/{name}" for name in VERSIONS),
 }
-VersionKey = tuple[int, int, int, bool, tuple[tuple[int, int | str], ...]]
 
 
 def _invalid() -> VDeckError:
     return VDeckError("UPDATE_INVALID", "GitHub release or installer verification failed")
-
-
-def _version(value: str) -> VersionKey | None:
-    """V-Deck tags use SemVer without build metadata. Numeric identifiers sort numerically."""
-    if len(value) > 96:
-        return None
-    match = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9a-zA-Z.-]+))?", value)
-    if not match:
-        return None
-    major, minor, patch, suffix = match.groups()
-    parts: list[tuple[int, int | str]] = []
-    if suffix:
-        for part in suffix.split("."):
-            if not part or (part.isdigit() and len(part) > 1 and part.startswith("0")):
-                return None
-            parts.append((0, int(part)) if part.isdigit() else (1, part))
-    return int(major), int(minor), int(patch), not suffix, tuple(parts)
 
 
 @dataclass(frozen=True)
@@ -75,16 +62,22 @@ class Release:
     prerelease: bool
     sha256: str
     size: int
+    managed: bool = False
+
+    def cache_path(self, runtime: Path) -> Path:
+        suffix = "run" if self.managed else "zip"
+        return runtime / "updates" / f"vdeck-update-{self.sha256}.{suffix}"
 
     def fields(self) -> dict[str, Any]:
         return dict(version=self.version, prerelease=self.prerelease, sha256=self.sha256, size=self.size)
 
     @property
     def url(self) -> str:
-        return f"{DOWNLOADS}/v{self.version}/V-Deck-v{self.version}.zip"
+        suffix = "-Setup.run" if self.managed else ".zip"
+        return f"{DOWNLOADS}/v{self.version}/V-Deck-v{self.version}{suffix}"
 
 
-def select_release(releases: Any, installed: str, previews: bool) -> Release | None:
+def select_release(releases: Any, installed: str, previews: bool, managed: bool = False) -> Release | None:
     newest = _version(installed)
     if newest is None or not isinstance(releases, list):
         raise _invalid()
@@ -108,7 +101,9 @@ def select_release(releases: Any, installed: str, previews: bool) -> Release | N
     tag, preview, assets = selected
     if not isinstance(assets, list):
         raise _invalid()
-    matches = [a for a in assets if isinstance(a, dict) and a.get("name") == f"V-Deck-{tag}.zip"]
+    suffix = "-Setup.run" if managed else ".zip"
+    name = f"V-Deck-{tag}{suffix}"
+    matches = [a for a in assets if isinstance(a, dict) and a.get("name") == name]
     if len(matches) != 1 or matches[0].get("state") != "uploaded":
         raise _invalid()
     digest, size = matches[0].get("digest"), matches[0].get("size")
@@ -116,8 +111,11 @@ def select_release(releases: Any, installed: str, previews: bool) -> Release | N
         raise _invalid()
     if type(size) is not int or not 0 < size <= MAX_INSTALLER:
         raise _invalid()
+    signatures = [a for a in assets if isinstance(a, dict) and a.get("name") == name + ".sig"]
+    if len(signatures) != 1 or signatures[0].get("state") != "uploaded" or signatures[0].get("size") != SIGNATURE_SIZE:
+        raise _unsigned()
     # Never take a download URL from the UI or release body.
-    return Release(tag[1:], preview, digest[7:], size)
+    return Release(tag[1:], preview, digest[7:], size, managed)
 
 
 class _AssetRedirect(urllib.request.HTTPRedirectHandler):
@@ -166,7 +164,39 @@ def _chunks(opener: urllib.request.OpenerDirector, url: str, limit: int, cancell
         raise VDeckError("UPDATE_NETWORK", "GitHub request failed") from exc
 
 
-def _verify_archive(path: Path, version: str) -> int:
+def _unsigned() -> VDeckError:
+    return VDeckError("UPDATE_SIGNATURE", "Missing or invalid release signature")
+
+
+def verify_signature(path: Path, signature: Path) -> None:
+    """The pinned public key always comes from the running installation."""
+    try:
+        info = signature.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size != SIGNATURE_SIZE:
+            raise _unsigned()
+        subprocess.run(
+            [
+                "/usr/bin/openssl",
+                "dgst",
+                "-sha256",
+                "-verify",
+                str(PUBLIC_KEY),
+                "-signature",
+                str(signature),
+                str(path),
+            ],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin"},
+            timeout=12,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _unsigned() from exc
+
+
+def _verify_archive(path: Path, version: str, managed: bool = False) -> int:
     # Decky removes the old plugin before extracting the ZIP. Check identity,
     # paths, expansion size and CRCs before even requesting the prompt.
     total = 0
@@ -177,8 +207,7 @@ def _verify_archive(path: Path, version: str) -> int:
             parts = name.split("/")
             total += info.file_size
             if (
-                len(parts) < 2
-                or parts[0] != "V-Deck"
+                ((len(parts) < 2 or parts[0] != "V-Deck") and not (managed and name in SETUP_ENTRIES))
                 or len(parts) > 32
                 or any(part in ("", ".", "..") or len(part.encode()) > 255 for part in parts)
                 or "\\" in name
@@ -193,6 +222,8 @@ def _verify_archive(path: Path, version: str) -> int:
                 raise _invalid()
             names.add(name)
         if any(str(parent) in names for name in names for parent in PurePosixPath(name).parents):
+            raise _invalid()
+        if managed and not (SETUP_ENTRIES | {"V-Deck/launch.py", "V-Deck/v-deck.service"}).issubset(names):
             raise _invalid()
         if not REQUIRED.issubset(names) or any(not archive.getinfo(name).file_size for name in REQUIRED):
             raise _invalid()
@@ -228,7 +259,7 @@ def clear_staged_updates(runtime: Path, logger: logging.Logger) -> None:
         if not _private_directory(directory):
             return
         for path in directory.iterdir():
-            if re.fullmatch(r"vdeck-update-[0-9a-f]{64}\.zip|\.vdeck-[a-z0-9_]+\.part", path.name):
+            if re.fullmatch(r"vdeck-update-[0-9a-f]{64}\.(?:zip|run)(?:\.sig)?|\.vdeck-[a-z0-9_]+\.part", path.name):
                 path.unlink(missing_ok=True)
     except FileNotFoundError:
         return
@@ -244,7 +275,7 @@ def _require_space(directory: Path, size: int) -> None:
 def verify_staged(release: Release, runtime: Path, plugin: Path) -> Path:
     """Validate the trusted in-memory selection again, without contacting GitHub."""
     directory = runtime / "updates"
-    target = directory / f"vdeck-update-{release.sha256}.zip"
+    target = release.cache_path(runtime)
     try:
         if not _private_directory(directory):
             raise _invalid()
@@ -262,7 +293,8 @@ def verify_staged(release: Release, runtime: Path, plugin: Path) -> Path:
                 digest.update(chunk)
         if digest.hexdigest() != release.sha256:
             raise _invalid()
-        _require_space(plugin, _verify_archive(target, release.version))
+        verify_signature(target, target.with_suffix(target.suffix + ".sig"))
+        _require_space(plugin, _verify_archive(target, release.version, release.managed))
         return target.absolute()
     except (FileNotFoundError, ValueError, TypeError, RecursionError, zipfile.BadZipFile, zlib.error) as exc:
         raise _invalid() from exc
@@ -282,12 +314,12 @@ def _stage(
     directory.mkdir(mode=0o700, exist_ok=True)
     if not _private_directory(directory):
         raise VDeckError("UPDATE_STORAGE", "Update directory must be private")
-    target = directory / f"vdeck-update-{release.sha256}.zip"
+    target = release.cache_path(runtime)
     if target.exists():
         try:
             return verify_staged(release, runtime, plugin)
         except VDeckError as exc:
-            if exc.code != "UPDATE_INVALID":
+            if exc.code not in {"UPDATE_INVALID", "UPDATE_SIGNATURE"}:
                 raise
     last_progress = 0.0
     _require_space(directory, release.size)
@@ -306,9 +338,18 @@ def _stage(
                 raise _invalid()
             stream.flush()
             os.fsync(stream.fileno())
-            _require_space(plugin, _verify_archive(temp, release.version))
+            signature = b"".join(_chunks(opener, release.url + ".sig", SIGNATURE_SIZE, cancelled))
+            signature_path = target.with_suffix(target.suffix + ".sig")
+            if len(signature) != SIGNATURE_SIZE:
+                raise _unsigned()
+            with tempfile.NamedTemporaryFile(prefix=".vdeck-", suffix=".part", dir=directory) as sig:
+                sig.write(signature)
+                sig.flush()
+                verify_signature(temp, Path(sig.name))
+            _require_space(plugin, _verify_archive(temp, release.version, release.managed))
             if cancelled.is_set():
                 raise VDeckError("UPDATE_NETWORK", "Update cancelled")
+            atomic_write_bytes(signature_path, signature)
             temp.replace(target)
         finally:
             temp.unlink(missing_ok=True)
@@ -324,6 +365,7 @@ def _fetch(
     plugin: Path,
     cancelled: threading.Event,
     progress: Callable[[int], None] | None,
+    managed: bool = False,
 ) -> tuple[Release | None, Path | None]:
     try:
         context = host_tls_context(logger)
@@ -334,7 +376,7 @@ def _fetch(
     )
     try:
         raw = b"".join(_chunks(opener, RELEASES, MAX_METADATA, cancelled))
-        release = select_release(json.loads(raw), __version__, previews)
+        release = select_release(json.loads(raw), __version__, previews, managed)
         if expected is None:
             return release, None
         if not release or expected != (release.version, release.sha256):
@@ -353,10 +395,11 @@ async def fetch_update(
     runtime: Path,
     plugin: Path,
     progress: Callable[[int], None] | None = None,
+    managed: bool = False,
 ) -> tuple[Release | None, Path | None]:
     cancelled = threading.Event()
     try:
-        worker = asyncio.to_thread(_fetch, logger, previews, expected, runtime, plugin, cancelled, progress)
+        worker = asyncio.to_thread(_fetch, logger, previews, expected, runtime, plugin, cancelled, progress, managed)
         return await asyncio.wait_for(worker, 120 if expected else 20)
     except asyncio.TimeoutError as exc:
         raise VDeckError("UPDATE_NETWORK", "GitHub request timed out") from exc
@@ -385,7 +428,8 @@ def previous_version(runtime: Path) -> str | None:
 class UpdateSession:
     """One on-demand download, one verified selection, and an offline handoff."""
 
-    def __init__(self, logger: logging.Logger, runtime: Path, plugin: Path):
+    def __init__(self, logger: logging.Logger, runtime: Path, plugin: Path, *, managed: bool = False):
+        self.managed = managed
         self.logger = logger
         self.runtime = runtime
         self.plugin = plugin
@@ -415,7 +459,9 @@ class UpdateSession:
         if self.lock.locked():
             raise VDeckError("UPDATE_BUSY", "An update operation is running")
         async with self.lock:
-            release, _ = await fetch_update(self.logger, previews, None, self.runtime, self.plugin)
+            release, _ = await fetch_update(
+                self.logger, previews, None, self.runtime, self.plugin, managed=self.managed
+            )
             if release != self.ready:
                 self.ready = None
             self.selected = release
@@ -450,7 +496,9 @@ class UpdateSession:
                     loop.call_soon_threadsafe(progress, count)
 
             worker = asyncio.create_task(
-                fetch_update(self.logger, previews, (version, sha256), self.runtime, self.plugin, report)
+                fetch_update(
+                    self.logger, previews, (version, sha256), self.runtime, self.plugin, report, managed=self.managed
+                )
             )
             self.worker = worker
             try:
@@ -480,12 +528,12 @@ class UpdateSession:
         try:
             return await asyncio.to_thread(verify_staged, release, self.runtime, self.plugin)
         except VDeckError as exc:
-            if exc.code == "UPDATE_INVALID":
+            if exc.code in {"UPDATE_INVALID", "UPDATE_SIGNATURE"}:
                 self.ready = None
             raise
 
     def handoff(self, staged: Path) -> dict[str, Any]:
-        if not self.ready:
+        if self.managed or not self.ready:
             raise VDeckError("UPDATE_CHANGED", "Download a verified release first")
         try:
             atomic_write_json(self.runtime / "pending-update.json", {"from": __version__, "target": self.ready.version})

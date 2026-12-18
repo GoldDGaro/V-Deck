@@ -8,6 +8,7 @@ import struct
 import sys
 import threading
 import time
+from collections import deque
 from concurrent.futures import Future
 from contextlib import ExitStack
 from typing import Any
@@ -77,7 +78,7 @@ def _sdl() -> c.CDLL:
 
 
 class CoreSession:
-    """One background I/O thread, one pending RPC, and a coalescing invalidation flag."""
+    """One I/O thread. Keep the download separate so the user can cancel it."""
 
     def __init__(self, client: CoreClient) -> None:
         self.client = client
@@ -85,15 +86,20 @@ class CoreSession:
         self.changed = threading.Event()
         self.thread = threading.Thread(target=self._worker, daemon=True)
         self.pending: tuple[Request, Future[Data]] | None = None
+        self.download: tuple[Request, Future[Data]] | None = None
+        self.progress: deque[Data] = deque(maxlen=1)
         self.next_poll = 0.0
         self.last_visible: float | None = None
         self.thread.start()
 
     def _worker(self) -> None:
-        async def run() -> None:
-            await self.client.listen(lambda name, data: self.changed.set())
+        def event(name: str, data: Data) -> None:
+            if name == "update_progress":
+                self.progress.append(data)
+            else:
+                self.changed.set()
 
-        listener = self.loop.create_task(run())
+        listener = self.loop.create_task(self.client.listen(event))
         try:
             self.loop.run_forever()
         finally:
@@ -109,35 +115,59 @@ class CoreSession:
             return await asyncio.wait_for(response, 5)
         return await response
 
+    @staticmethod
+    def _result(future: Future[Data]) -> Data:
+        try:
+            return future.result()
+        except Exception:
+            return {"success": False, "code": "CORE_UNAVAILABLE"}
+
     def tick(self, app: Library, visible: bool) -> bool:
         """Return whether the display needs refreshing. Only the main thread changes app."""
         now = time.monotonic()
         # Wall time advances across suspend, unlike CLOCK_MONOTONIC on Linux.
         wall = time.time()
         dirty = False
+        restore = False
         if visible and (self.last_visible is None or abs(wall - self.last_visible) > 6):
             self.changed.set()
             if self.pending and self.pending[0].method == "get_snapshot":
                 self.pending[1].cancel()
                 self.pending = None
             app.refreshing = bool(app.snapshot)
+            app.discard_confirmation()
             dirty = True
         self.last_visible = wall if visible else None
+        if self.progress and app.update_progress(self.progress.pop()):
+            dirty = True
+        if self.download and self.download[1].done():
+            request, future = self.download
+            self.download = None
+            app.apply(request, self._result(future))
+            dirty = True
         if self.pending:
             request, future = self.pending
             if not future.done():
                 return dirty
             self.pending = None
-            try:
-                reply = future.result()
-            except Exception:
-                reply = {"success": False, "code": "CORE_UNAVAILABLE"}
+            reply = self._result(future)
             if request.method == "get_snapshot":
                 # An explicit action started while a background refresh was pending.
                 if app.busy is None or request == app.busy:
                     app.apply(request, reply)
                     dirty = True
+                    restore = (
+                        visible
+                        and bool(app.snapshot)
+                        and app.page == "updates"
+                        and not self.download
+                        and app.update_step in {"downloading", "installing"}
+                    )
                 self.next_poll = now + poll_interval(visible, app)
+            elif request.method == "get_update_status" and app.busy != request:
+                if not app.busy and app.update_step in {"downloading", "installing"}:
+                    app.apply(request, reply)
+                    dirty = True
             else:
                 app.apply(request, reply)
                 if request.method in {"connect", "disconnect", "retry_recovery", "premium_select", "import_connection"}:
@@ -146,6 +176,13 @@ class CoreSession:
                 dirty = True
                 self.next_poll = 0
         next_request = app.busy
+        if next_request and next_request.method == "download_update":
+            if not self.download:
+                self.download = next_request, asyncio.run_coroutine_threadsafe(self._call(next_request), self.loop)
+            app.busy = None
+            next_request = None
+        if not next_request and restore:
+            next_request = Request("get_update_status")
         if not next_request and visible and (now >= self.next_poll or self.changed.is_set()):
             next_request = Request("get_snapshot")
         if next_request:

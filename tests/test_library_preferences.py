@@ -72,7 +72,7 @@ class LaunchPreferenceTests(unittest.TestCase):
     def test_shoulders_navigate_without_changing_preferences(self) -> None:
         self.snapshot()
         self.press("settings", "down", "down", "down", "page_down")
-        self.assertEqual(self.app.selected.key, "check")
+        self.assertEqual(self.app.selected.key, "updates")
         self.assertFalse(self.path.exists())
 
     def test_launch_settings_available_before_and_without_service(self) -> None:

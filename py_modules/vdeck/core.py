@@ -72,7 +72,7 @@ async def main(uid: int) -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
     with claim_engine():
-        service = VDeckService(BASE / "profiles", BASE / "app", BASE / "legacy")
+        service = VDeckService(BASE / "profiles", BASE / "app", BASE / "legacy", managed=True)
         logger = logging.getLogger("vdeck")
         logger.handlers = list(service.logger.handlers)
         logger.setLevel(logging.INFO)

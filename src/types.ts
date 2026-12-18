@@ -112,6 +112,8 @@ export interface UpdateResponse extends RpcResponse {
   size?: number;
   downloading?: boolean;
   received?: number;
+  installing?: boolean;
+  failed_version?: string;
   updated_from?: string;
 }
 

@@ -20,6 +20,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
+from vdeck.release_version import version_key
 from vdeck.steam_entry import steam_accounts, sync_steam
 
 BASE = Path("/var/lib/v-deck")
@@ -67,6 +68,8 @@ def require_idle(settings: Path | None, runtime: Path | None) -> None:
         state.get("desired_state", "OFF") != "OFF"
         or state.get("active_connection_id")
         or current.get("state", "DISCONNECTED") != "DISCONNECTED"
+        or current.get("connection_id")
+        or current.get("error_code") == "CLEANUP_PENDING"
         or any(current.get(key) for key in ("process", "interface", "owned_routes", "firewall_active", "ipv6_guard"))
         or (runtime and read_info(runtime / "dns-ownership.json"))
     ):
@@ -80,7 +83,13 @@ def require_idle(settings: Path | None, runtime: Path | None) -> None:
 
 def verify(bundle: zipfile.ZipFile) -> str:
     digests = json.loads(bundle.read("files.json"))
-    expected = set(digests) | {"__main__.py", "files.json", "vdeck/__init__.py", "vdeck/steam_entry.py"}
+    expected = set(digests) | {
+        "__main__.py",
+        "files.json",
+        "vdeck/__init__.py",
+        "vdeck/steam_entry.py",
+        "vdeck/release_version.py",
+    }
     if len(bundle.namelist()) != len(expected) or set(bundle.namelist()) != expected:
         raise SetupError("Unexpected installer contents")
     for name, digest in digests.items():
@@ -115,8 +124,9 @@ def verify(bundle: zipfile.ZipFile) -> str:
     ):
         if f"V-Deck/{name}" not in digests:
             raise SetupError(f"Missing component: {name}")
-    if bundle.read("vdeck/steam_entry.py") != bundle.read("V-Deck/py_modules/vdeck/steam_entry.py"):
-        raise SetupError("Steam integration mismatch")
+    for source in ("vdeck/steam_entry.py", "vdeck/release_version.py"):
+        if bundle.read(source) != bundle.read(f"V-Deck/py_modules/{source}"):
+            raise SetupError(f"Installer module mismatch: {source}")
     versions = json.loads(bundle.read("V-Deck/backend/versions.json"))
     for name, meta in versions["components"].items():
         if digests[f"V-Deck/bin/{name}"] != meta["binary_sha256"]:
@@ -299,15 +309,57 @@ def replace(target: Path, staged: Path | None, backup: Path, undo: ExitStack) ->
         undo.callback(target.rename, staged)
 
 
-def deploy(bundle: zipfile.ZipFile, uid: int, home: Path, components: set[str], *, migrate: bool = True) -> None:
+def update_selection(previous: dict[str, Any], version: str, source: str, target: str) -> tuple[int, Path, set[str]]:
+    """Use only the locked local installation, never options sent by a client."""
+    before, after = version_key(source), version_key(target)
+    if source != previous.get("version") or target != version or not before or not after or after <= before:
+        raise SetupError("Stale update or invalid upgrade path")
+    uid = previous.get("uid")
+    if type(uid) is not int or not 0 < uid < 2**32 - 1:
+        raise SetupError("Invalid installation owner")
+    names = ("library", "decky")
+    if any(type(previous.get(name)) is not bool for name in names) or not any(previous[name] for name in names):
+        raise SetupError("Invalid installed components")
+    selected = {name for name in names if previous[name]}
+    app = BASE / "app"
+    for path in (
+        BASE / "installation.json",
+        app,
+        BASE / "profiles",
+        UNIT,
+        app / "package.json",
+        app / "v-deck.service",
+    ):
+        info = path.lstat()
+        expected = stat.S_ISDIR if path in (app, BASE / "profiles") else stat.S_ISREG
+        if not expected(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise SetupError("Unsafe existing installation")
+    if (
+        read_info(app / "package.json").get("version") != source
+        or (app / "bin/v-deck").is_file() != previous["library"]
+        or UNIT.read_text() != (app / "v-deck.service").read_text().replace("@UID@", str(uid))
+    ):
+        raise SetupError("Inconsistent installation, please run Setup manually")
+    preflight(previous["library"])
+    return uid, Path(pwd.getpwuid(uid).pw_dir), selected
+
+
+def deploy(
+    bundle: zipfile.ZipFile,
+    uid: int | None = None,
+    home: Path | None = None,
+    components: set[str] | None = None,
+    *,
+    migrate: bool = True,
+    upgrade: tuple[str, str] | None = None,
+) -> None:
     """Install in /var and /etc only. No Steam database writes as root."""
     version = verify(bundle)
-    library, panel = "library" in components, "decky" in components
     base = BASE
-    base.mkdir(mode=0o755, exist_ok=True)
+    if not upgrade:
+        base.mkdir(mode=0o755, exist_ok=True)
     if base.is_symlink() or base.stat().st_uid != os.geteuid() or base.stat().st_mode & 0o022:
         raise SetupError("Unsafe V-Deck directory")
-    base.chmod(0o755)
     marker = base / "installation.json"
     profiles = base / "profiles"
     app = base / "app"
@@ -315,6 +367,15 @@ def deploy(bundle: zipfile.ZipFile, uid: int, home: Path, components: set[str], 
         lock = stack.enter_context((base / "setup.lock").open("a"))
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         previous = read_info(marker)
+        if upgrade:
+            if uid is not None or home is not None or components is not None or not migrate:
+                raise SetupError("Cannot change installation options during update")
+            uid, home, components = update_selection(previous, version, *upgrade)
+        else:
+            base.chmod(0o755)
+        if uid is None or home is None or components is None:
+            raise SetupError("Missing installation options")
+        library, panel = "library" in components, "decky" in components
         if not migrate and (previous or not components):
             raise SetupError(
                 tr(
@@ -328,7 +389,9 @@ def deploy(bundle: zipfile.ZipFile, uid: int, home: Path, components: set[str], 
             raise SetupError("Existing unmanaged service or data. Check V-Deck installation.")
         if not previous and not components:
             raise SetupError("V-Deck is not installed")
-        if UNIT.exists() and not UNIT.read_text().startswith("# Managed by the V-Deck installer"):
+        if UNIT.is_symlink() or (
+            UNIT.exists() and not UNIT.read_text().startswith("# Managed by the V-Deck installer")
+        ):
             raise SetupError("Unexpected systemd unit")
         if previous:
             require_idle(profiles, profiles / "runtime")
@@ -348,11 +411,21 @@ def deploy(bundle: zipfile.ZipFile, uid: int, home: Path, components: set[str], 
         target = plugins / "V-Deck" if plugins else None
         legacy_panel = False
         has_panel = bool(target and target.exists())
+        if upgrade and has_panel != panel:
+            raise SetupError("Decky installation changed, please run Setup manually")
         if target and has_panel:
             with pinned(target.parent, target.name) as old:
-                if read_info(old / "plugin.json").get("name") != "V-Deck":
+                plugin = read_info(old / "plugin.json")
+                if plugin.get("name") != "V-Deck":
                     raise SetupError("Another application occupies the V-Deck plugin folder")
                 legacy_panel = not (old / MARK).exists()
+                if upgrade and (
+                    not (old / MARK).is_file()
+                    or (old / MARK).is_symlink()
+                    or plugin.get("flags") != []
+                    or read_info(old / "package.json").get("version") != previous["version"]
+                ):
+                    raise SetupError("Decky client is not managed by this installation")
                 if previous and not panel and legacy_panel and not previous.get("decky"):
                     raise SetupError("Refusing to remove a separately installed plugin")
         work = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=base, prefix=".setup-")))
@@ -360,7 +433,11 @@ def deploy(bundle: zipfile.ZipFile, uid: int, home: Path, components: set[str], 
         panel_work = None
         if panel or has_panel:
             assert hb is not None and target is not None
-            panel_work = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=hb, prefix=".v-deck-")))
+            stage = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=hb, prefix=".v-deck-")))
+            panel_work = stack.enter_context(pinned(hb, stage.name))
+            info = panel_work.stat()
+            if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                raise SetupError("Unsafe Decky staging directory")
         if components:
             unpack(bundle, work / "app", panel=False, library=library)
             unit = (work / "app/v-deck.service").read_text().replace("@UID@", str(uid))
@@ -377,12 +454,14 @@ def deploy(bundle: zipfile.ZipFile, uid: int, home: Path, components: set[str], 
                 legacy_settings(preflight_handles, home, hb)
         decky_running = bool(panel_work and systemctl("is-active", "--quiet", DECKY, check=False))
         running = systemctl("is-active", "--quiet", CORE, check=False)
+        if upgrade and not running:
+            raise SetupError("V-Deck service stopped before update")
         if running and not previous:
             raise SetupError("Unexpected existing v-deck.service")
         was_enabled = bool(previous and systemctl("is-enabled", "--quiet", CORE, check=False))
-        if decky_running:
-            systemctl("stop", DECKY)
         try:
+            if decky_running:
+                systemctl("stop", DECKY)
             if running:
                 require_idle(profiles, profiles / "runtime")
                 systemctl("stop", CORE)
@@ -408,25 +487,34 @@ def deploy(bundle: zipfile.ZipFile, uid: int, home: Path, components: set[str], 
                     replace(target, panel_work / "panel" if panel else None, panel_work / "old", undo)
                 systemctl("daemon-reload")
                 if components:
-                    systemctl("enable", CORE)
                     undo.callback(systemctl, "disable", CORE, check=False)
+                    systemctl("enable", CORE)
                     undo.callback(systemctl, "stop", CORE, check=False)
                     systemctl("start", CORE)
                 if decky_running:
+                    undo.callback(systemctl, "stop", DECKY, check=False)
                     systemctl("start", DECKY)
+                if upgrade:
+                    systemctl("is-active", "--quiet", CORE)
+                    if decky_running:
+                        systemctl("is-active", "--quiet", DECKY)
                 if legacy_panel and panel_work and hb:
                     # Keep the old direct plugin outside Decky's plugin scan.
                     backup = Path(tempfile.mkdtemp(dir=hb, prefix="v-deck-before-setup-"))
                     (panel_work / "old").rename(backup / "V-Deck")
                 undo.pop_all()
         except Exception:
-            systemctl("daemon-reload", check=False)
-            if was_enabled:
-                systemctl("enable", CORE, check=False)
-            if running:
-                systemctl("start", CORE, check=False)
-            if decky_running:
-                systemctl("start", DECKY, check=False)
+            # One timeout during recovery must not skip restoring the other service.
+            with ExitStack() as restore:
+                if decky_running:
+                    restore.callback(systemctl, "start", DECKY, check=False)
+                    restore.callback(systemctl, "reset-failed", DECKY, check=False)
+                if running:
+                    restore.callback(systemctl, "start", CORE, check=False)
+                    restore.callback(systemctl, "reset-failed", CORE, check=False)
+                if was_enabled:
+                    restore.callback(systemctl, "enable", CORE, check=False)
+                restore.callback(systemctl, "daemon-reload", check=False)
             raise
 
 
@@ -538,6 +626,12 @@ def install(command: list[str], *, graphical: bool, skip: bool) -> bool:
 def run(args: argparse.Namespace, graphical: bool) -> str:
     executable = Path(sys.argv[0]).resolve()
     with zipfile.ZipFile(executable) as bundle:
+        if args.apply_update:
+            if os.geteuid() != 0:
+                raise SetupError("Update requires the system installer")
+            os.umask(0o022)
+            deploy(bundle, upgrade=(args.apply_update[0], args.apply_update[1]))
+            return ""
         version = verify(bundle)
         if args.check:
             return f"Verified V-Deck {version}"
@@ -683,12 +777,13 @@ def run(args: argparse.Namespace, graphical: bool) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(prog="V-Deck Setup")
+    parser = argparse.ArgumentParser(prog="V-Deck Setup", allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--components", choices=["library", "decky"], nargs="+")
     mode.add_argument("--remove", action="store_true", help="Remove service and interfaces, keep VPN profiles")
     mode.add_argument("--sync", action="store_true", help="Retry Steam registration without reinstalling")
     mode.add_argument("--check", action="store_true", help="Verify package only, no system changes")
+    mode.add_argument("--apply-update", nargs=2, help=argparse.SUPPRESS)
     parser.add_argument("--account", help="Numeric Steam userdata folder")
     parser.add_argument(
         "--no-migrate",
@@ -698,10 +793,13 @@ def main() -> int:
     parser.add_argument("--deploy", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--uid", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.apply_update and (args.deploy or args.uid is not None or args.no_migrate or args.account is not None):
+        parser.error("--apply-update does not accept installation options")
     if args.no_migrate and (args.remove or args.sync or args.check):
         parser.error("--no-migrate is available for first installation only")
     graphical = bool(
         not args.deploy
+        and not args.apply_update
         and not args.check
         and not args.components
         and (Path(KDE).exists() or Path(ZENITY).exists())

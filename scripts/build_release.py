@@ -118,7 +118,8 @@ def build_setup(path: Path, install: Path) -> None:
 
         add("__main__.py", (PROJECT / "setup/installer.py").read_bytes())
         add("vdeck/__init__.py", b"")
-        add("vdeck/steam_entry.py", (PROJECT / "py_modules/vdeck/steam_entry.py").read_bytes())
+        for module in ("steam_entry", "release_version"):
+            add(f"vdeck/{module}.py", (PROJECT / f"py_modules/vdeck/{module}.py").read_bytes())
         for item in payload.namelist():
             add(item, payload.read(item))
         for filename, target in (

@@ -70,6 +70,16 @@ def _profile(value: Any) -> bool:
     return _text(value) and bool(re.fullmatch("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}", value))
 
 
+def _release_version(value: Any) -> bool:
+    from .release_version import version_key
+
+    return _text(value) and version_key(value) is not None
+
+
+def _digest(value: Any) -> bool:
+    return _text(value) and bool(re.fullmatch("[0-9a-f]{64}", value))
+
+
 def _subscription(value: Any) -> bool:
     return _text(value) and bool(re.fullmatch("[0-9a-f]{32}", value))
 
@@ -110,6 +120,9 @@ _METHODS: dict[str, tuple[int, tuple[Validator, ...]]] = {
     "update_settings": (4, (_boolean, _boolean, _text, _boolean, _notifications)),
     "set_update_prereleases": (1, (_boolean,)),
     "check_update": (0, ()),
+    "download_update": (2, (_release_version, _digest)),
+    "cancel_update": (0, ()),
+    "prepare_update": (2, (_release_version, _digest, lambda x: x == "" or _profile(x), _text)),
     "get_update_status": (0, ()),
     "get_diagnostics": (1, (_profile,)),
     "check_external_ip": (0, ()),
@@ -240,7 +253,7 @@ class CoreClient:
                 await _send(writer, request)
                 for part in parts:
                     await _send(writer, part)
-                result = await _bounded(_receive(reader), CALL_TIMEOUT)
+                result = await _bounded(_receive(reader), 135 if method == "download_update" else CALL_TIMEOUT)
             finally:
                 writer.close()
             if result.get("success"):
@@ -390,6 +403,8 @@ class CoreServer:
 
     async def _dispatch(self, method: str, args: list[Any], sizes: list[int], reader: asyncio.StreamReader) -> Message:
         # Only method names checked against the explicit _METHODS table reach here.
+        if method in MUTATIONS or method in {"connect", "retry_recovery"}:
+            self.service._require_no_install()
         operation = getattr(self.service, method)
         response: Message
         if method in IMPORTS:
@@ -405,6 +420,8 @@ class CoreServer:
                     secure_write(target, data[offset : offset + size])
                     offset += size
                 args[index] = str(source)
+                if method in MUTATIONS:
+                    self.service._require_no_install()
                 response = await operation(*args)
                 if method == "validate_import":
                     response.pop("path", None)

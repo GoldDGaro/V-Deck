@@ -34,6 +34,7 @@ class UpdateServiceTests(unittest.IsolatedAsyncioTestCase):
         self.opener = Mock()
         for replacement in (
             patch.object(updates, "host_tls_context"),
+            patch.object(updates, "verify_signature"),
             patch("urllib.request.build_opener", return_value=self.opener),
         ):
             replacement.start()
@@ -70,7 +71,12 @@ class UpdateServiceTests(unittest.IsolatedAsyncioTestCase):
 
     def github(self, *, prerelease=False, asset=None):
         metadata = json.dumps([release(data=self.data, prerelease=prerelease)]).encode()
-        self.opener.open.side_effect = [Response(metadata), Response(metadata), asset or Response(self.data)]
+        self.opener.open.side_effect = [
+            Response(metadata),
+            Response(metadata),
+            asset or Response(self.data),
+            Response(bytes(updates.SIGNATURE_SIZE)),
+        ]
 
     async def download(self, *, prerelease=False):
         self.github(prerelease=prerelease)

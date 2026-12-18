@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .i18n import resolve_language
 from .library_preferences import ANIMATIONS, LaunchPreferences
+from .release_version import version_key
 
 Data = dict[str, Any]
 PROTOCOLS = {"wireguard": "WireGuard", "amneziawg": "AmneziaWG", "openvpn": "OpenVPN", "xray": "Xray"}
@@ -28,6 +31,29 @@ class Row:
     title: str
     description: str = ""
     value: str = ""
+
+
+@dataclass(frozen=True)
+class Release:
+    version: str
+    sha256: str
+    size: int
+    prerelease: bool
+
+    @classmethod
+    def read(cls, reply: Data, previews: bool) -> Release | None:
+        version, digest, size = reply.get("version"), reply.get("sha256"), reply.get("size")
+        if (
+            not isinstance(version, str)
+            or not version_key(version)
+            or not isinstance(digest, str)
+            or not re.fullmatch("[a-f0-9]{64}", digest)
+            or type(size) is not int
+            or size <= 0
+            or (reply.get("prerelease") and not previews)
+        ):
+            return None
+        return cls(version, digest, size, bool(reply.get("prerelease")))
 
 
 class Library:
@@ -65,6 +91,12 @@ class Library:
         self.diagnostic_id = ""
         self.unavailable = False
         self.refreshing = False
+        self.release: Release | None = None
+        self.update_step = "idle"
+        self.received = 0
+        self.confirmed_session: tuple[str, str] | None = None
+        self.updated_from = ""
+        self.failed_version = ""
 
     def tr(self, ru: str, en: str) -> str:
         return ru if self.language == "ru" else en
@@ -83,10 +115,25 @@ class Library:
 
     def reason(self, code: str) -> str:
         t = self.tr
+        if code == "CORE_UNAVAILABLE":
+            return t("Нет связи со службой V-Deck. Повторите позже.", "Cannot reach V-Deck service. Try again later.")
         if code.startswith(("CONFIG_", "AMNEZIA_", "XRAY_CONFIG", "IMPORT_")):
             return t("Проверьте формат и доступность файла VPN.", "Check the format and location of the VPN file.")
         if code.startswith("UPDATE_"):
-            return t("Проверьте доступ к GitHub.", "Check access to GitHub.")
+            return {
+                "UPDATE_NETWORK": t("Проверьте доступ к GitHub.", "Check access to GitHub."),
+                "UPDATE_RATE_LIMIT": t("GitHub ограничил запросы. Повторите позже.", "GitHub limit. Try again later."),
+                "UPDATE_SIGNATURE": t("Не удалось подтвердить подпись.", "Could not verify the release signature."),
+                "UPDATE_INVALID": t("Файл не прошёл проверку.", "Package verification failed."),
+                "UPDATE_CHANGED": t("Проверьте обновления ещё раз.", "Check for updates again."),
+                "UPDATE_SESSION_CHANGED": t("Сеанс VPN изменился. Повторите.", "VPN session changed. Try again."),
+                "UPDATE_STORAGE": t("Проверьте свободное место.", "Check free disk space."),
+                "UPDATE_BUSY": t("Обновление уже выполняется.", "Update already in progress."),
+                "UPDATE_CANCELLED": t("Загрузка отменена.", "Download cancelled."),
+                "UPDATE_DISCONNECT_FAILED": t("Не удалось отключить VPN.", "Could not disconnect VPN."),
+                "UPDATE_VPN_ACTIVE": t("Сначала завершите отключение VPN.", "Finish disconnecting the VPN first."),
+                "UPDATE_INSTALL_FAILED": t("Не удалось запустить установку.", "Failed to start installation."),
+            }.get(code, t("Ошибка обновления. Повторите позже.", "Update failed. Try again later."))
         if code == "PREMIUM_DISCONNECT_REQUIRED":
             return t("Сначала отключите VPN.", "Disconnect the VPN first.")
         if code.startswith("PREMIUM_"):
@@ -147,6 +194,8 @@ class Library:
 
     def rows(self) -> list[Row]:
         t = self.tr
+        if self.page == "updates":
+            return self._update_rows()
         if not self.snapshot and self.page != "settings":
             return [
                 Row("refresh", t("Повторить", "Retry") if self.unavailable else t("Загрузка…", "Loading…")),
@@ -208,8 +257,7 @@ class Library:
                 toggle("kill_switch", "Kill Switch", t("Защита при обрыве VPN", "Block traffic on VPN loss")),
                 Row("language", t("Язык", "Language"), "", lang.get(self.settings.get("language", ""), "")),
                 *launch_rows,
-                toggle("update_prereleases", t("Предварительные версии", "Pre-releases"), "GitHub"),
-                Row("check", t("Проверить обновления", "Check for updates"), "GitHub", "›"),
+                Row("updates", t("Обновления", "Updates"), "GitHub", "›"),
             ]
         if self.page == "files":
             return self.file_rows or [
@@ -292,6 +340,194 @@ class Library:
             ]
         raise ValueError(self.page)
 
+    def _update_rows(self) -> list[Row]:
+        t = self.tr
+        step, release = self.update_step, self.release
+        if step in {"installing", "reopen"}:
+            title = (
+                t("Установка обновления…", "Installing update…")
+                if step == "installing"
+                else t("Запустите V-Deck заново", "Reopen V-Deck")
+            )
+            return [Row("close", t("Закрыть приложение", "Close app"), title)]
+        if not self.snapshot:
+            return [Row("refresh", t("Повторить", "Retry"))]
+        rows = []
+        if release:
+            version = "V-Deck " + release.version
+            if step == "confirm":
+                disconnect = bool(self.confirmed_session and self.confirmed_session[0])
+                return [
+                    Row("back", t("Отмена", "Cancel")),
+                    Row(
+                        "prepare_update",
+                        t("Отключить VPN и установить", "Disconnect VPN and install")
+                        if disconnect
+                        else t("Подтвердить установку", "Confirm installation"),
+                        version,
+                    ),
+                ]
+            units = t("МБ", "MB")
+            size = f"{release.size / 1048576:.1f} {units}"
+            if step == "downloading":
+                title = t("Проверка файла…", "Verifying…") if self.received == release.size else version
+                return [
+                    Row("progress", title, f"{self.received / 1048576:.1f} / {size}", f"{self.progress}%"),
+                    Row("cancel_update", t("Отменить загрузку", "Cancel download")),
+                ]
+            if step == "ready":
+                rows.append(Row("install", t("Установить", "Install"), version))
+            else:
+                rows.append(Row("download_update", t("Скачать", "Download"), version, size))
+        details = t(f"Установлена {__version__}", f"Installed {__version__}")
+        if self.failed_version:
+            details = t(f"Не установлена {self.failed_version}", f"Could not install {self.failed_version}")
+        elif self.updated_from:
+            details = t(f"Обновлено с {self.updated_from}", f"Updated from {self.updated_from}")
+        rows.append(Row("check_update", t("Проверить обновления", "Check for updates"), details, "GitHub"))
+        enabled = self.settings.get("update_prereleases")
+        rows.append(
+            Row(
+                "update_prereleases",
+                t("Предварительные версии", "Pre-releases"),
+                t("Включая тестовые сборки", "Include test builds"),
+                t("Вкл.", "On") if enabled else t("Выкл.", "Off"),
+            )
+        )
+        return rows
+
+    @property
+    def progress(self) -> int:
+        return self.received * 100 // self.release.size if self.release else 0
+
+    def update_progress(self, event: Data) -> bool:
+        received = event.get("received")
+        if (
+            self.page != "updates"
+            or self.update_step != "downloading"
+            or not self.release
+            or event.get("sha256") != self.release.sha256
+            or event.get("size") != self.release.size
+            or type(received) is not int
+            or not self.received < received <= self.release.size
+        ):
+            return False
+        self.received = received
+        return True
+
+    def _update_session(self) -> tuple[str, str] | None:
+        if self.runtime.get("checking_network"):
+            return None
+        if self.state == "CONNECTED" and self.runtime.get("connection_id") and self.runtime.get("started_at"):
+            return self.active, self.runtime["started_at"]
+        if (
+            self.state == "DISCONNECTED"
+            and not self.active
+            and self.settings.get("desired_state") == "OFF"
+            and not any(self.runtime.get(k) for k in ("firewall_active", "ipv6_guard", "interface", "cleanup_items"))
+            and self.runtime.get("error_code") != "CLEANUP_PENDING"
+        ):
+            return "", ""
+        return None
+
+    def discard_confirmation(self) -> None:
+        if self.update_step == "confirm":
+            self.update_step = "ready"
+            self.confirmed_session = None
+            self.select("install")
+
+    def _activate_update(self, key: str) -> None:
+        if key == "close":
+            self.closing = True
+        elif key == "update_prereleases":
+            self.request("set_update_prereleases", not self.settings.get(key))
+        elif key in {"check_update", "cancel_update"}:
+            self.request(key)
+        elif self.release:
+            target = (self.release.version, self.release.sha256)
+            if key == "download_update":
+                self.received = 0
+                self.update_step = "downloading"
+                self.request(key, *target)
+            elif key == "install":
+                self.confirmed_session = self._update_session()
+                if self.confirmed_session is None:
+                    self.message(self.reason("UPDATE_VPN_ACTIVE"), warning=True)
+                    return
+                self.message("")
+                self.update_step = "confirm"
+                self.select("back")
+            elif key == "prepare_update":
+                session = self.confirmed_session
+                self.discard_confirmation()
+                if session is None or session != self._update_session():
+                    self.message(self.reason("UPDATE_SESSION_CHANGED"), warning=True)
+                    return
+                self.request(key, *target, *session)
+
+    def _apply_update(self, request: Request, reply: Data) -> None:
+        method, t = request.method, self.tr
+        if method == "download_update" and (
+            not self.release
+            or request.args != (self.release.version, self.release.sha256)
+            or self.update_step != "downloading"
+        ):
+            return
+        if not reply.get("success"):
+            code = reply.get("code", "")
+            if method == "download_update":
+                self.update_step = "available"
+            if code in {"UPDATE_INVALID", "UPDATE_CHANGED", "UPDATE_SIGNATURE"}:
+                self.release = None
+                self.update_step = "idle"
+            if code == "UPDATE_BUSY" and method != "get_update_status":
+                self.request("get_update_status")
+            if method == "prepare_update" and code == "CORE_UNAVAILABLE":
+                # The service may restart before it can acknowledge the handoff.
+                self.update_step = "installing"
+                self.index = 0
+                return
+            if method != "get_update_status" or self.update_step != "installing":
+                self.message(self.reason(code), warning=code != "UPDATE_CANCELLED")
+            return
+        if method == "cancel_update":
+            self.request("get_update_status")
+            return
+        if method == "get_update_status":
+            self.updated_from = reply.get("updated_from", "")
+            self.failed_version = reply.get("failed_version", "")
+        if reply.get("installing"):
+            self.update_step = "installing"
+            self.message("")
+            self.index = 0
+            return
+        if method == "prepare_update":
+            self.message(self.reason("UPDATE_INSTALL_FAILED"), warning=True)
+            return
+        release = Release.read(reply, bool(self.settings.get("update_prereleases")))
+        if not release or (method == "download_update" and release != self.release):
+            self.release = None
+            self.update_step = "idle"
+            if reply.get("version") or method == "download_update":
+                self.message(self.reason("UPDATE_INVALID"), warning=True)
+            elif method == "check_update":
+                self.message(t("Обновлений нет.", "No updates available."))
+            elif self.failed_version:
+                self.message(t("Обновление не установлено.", "Update was not installed."), warning=True)
+            return
+        if method == "check_update" and not (self.update_step == "ready" and self.release == release):
+            self.update_step = "available"
+        elif reply.get("downloading"):
+            if self.release != release:
+                self.received = 0
+            self.update_step = "downloading"
+        else:
+            self.update_step = "ready"
+        self.release = release
+        self.update_progress(reply)
+        if self.update_step != "downloading":
+            self.index = 0
+
     def request(self, method: str, *args: Any) -> None:
         self.message("")
         self.busy = Request(method, args)
@@ -302,6 +538,10 @@ class Library:
             self.busy = None
         if method == "get_snapshot":
             self._refresh(reply)
+            return
+        if method in {"check_update", "get_update_status", "download_update", "cancel_update", "prepare_update"}:
+            if self.page == "updates" and self.update_step != "reopen":
+                self._apply_update(request, reply)
             return
         if method == "validate_import" and (reply.get("success") or reply.get("code") == "PREMIUM_IMPORT_REQUIRED"):
             self.validation = reply
@@ -327,16 +567,9 @@ class Library:
                 self.go("settings", "kill_switch")
         elif method == "set_update_prereleases":
             self.settings["update_prereleases"] = request.args[0]
-        elif method == "check_update":
-            version = reply.get("version")
-            self.message(
-                self.tr(
-                    f"Доступна {version}. Запустите установщик V-Deck.",
-                    f"{version} available. Run the V-Deck installer.",
-                )
-                if version
-                else self.tr("Обновлений нет.", "No updates available.")
-            )
+            self.release = None
+            self.update_step = "idle"
+            self.select("update_prereleases")
 
     def _refresh(self, reply: Data) -> None:
         self.refreshing = False
@@ -344,8 +577,9 @@ class Library:
         self.after_refresh = ""
         if not reply.get("success"):
             self.unavailable = True
-            if self.page != "settings":
+            if self.page not in {"settings", "updates"}:
                 self.go("home")
+            self.discard_confirmation()
             self.snapshot = self.runtime = self.settings = {}
             self.profiles = {}
             self.select(key)
@@ -356,6 +590,24 @@ class Library:
         self.settings = reply["settings"]
         self.language = reply["resolved_language"]
         self.profiles = {p["id"]: p for p in reply["connections"]}
+        if reply.get("version", __version__) != __version__:
+            # A successful update can have been initiated in Decky, too.
+            self.update_step = "reopen"
+            self.go("updates")
+            return
+        if self.update_step == "confirm" and self.confirmed_session != self._update_session():
+            self.discard_confirmation()
+            self.message(self.reason("UPDATE_SESSION_CHANGED"), warning=True)
+            return
+        if (
+            self.release
+            and self.release.prerelease
+            and not self.settings.get("update_prereleases")
+            and self.update_step not in {"installing", "reopen"}
+        ):
+            self.release = None
+            self.update_step = "idle"
+            self.confirmed_session = None
         if self.page == "switch" and (self.active != self.switch_from or self.switch_to not in self.profiles):
             self.go("home")
             return
@@ -393,6 +645,13 @@ class Library:
     def back(self) -> None:
         if self.page == "home":
             self.closing = True
+        elif self.page == "updates":
+            if self.update_step in {"installing", "reopen"}:
+                self.closing = True
+            elif self.update_step == "confirm":
+                self.discard_confirmation()
+            else:
+                self.go("settings", "updates")
         elif self.editing:
             self.draft = self.editing = ""
         elif self.page == "files" and self.folder != Path.home():
@@ -520,10 +779,11 @@ class Library:
             self.request("premium_subscriptions")
         elif key == "settings":
             self.go("settings")
-        elif key == "update_prereleases":
-            self.request("set_update_prereleases", not self.settings.get(key))
-        elif key == "check":
-            self.request("check_update")
+        elif key == "updates":
+            self.go("updates")
+            self.request("get_update_status")
+        elif self.page == "updates":
+            self._activate_update(key)
         elif key in {"auto_connect", "kill_switch", "language", "enable"}:
             self._settings(key)
         elif key.startswith("file:"):
@@ -571,6 +831,8 @@ class Library:
 def poll_interval(visible: bool, model: Library) -> float:
     if not visible:
         return float("inf")
+    if model.page == "updates" and model.update_step in {"installing", "downloading"}:
+        return 1.5
     if not model.snapshot or model.state in TRANSITIONS or model.state == "RECOVERING":
         return 1.5
     return 4.0

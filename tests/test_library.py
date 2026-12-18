@@ -8,15 +8,19 @@ import struct
 import tempfile
 import time
 import unittest
+from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 from vdeck.library import AXIS, BUTTON, CLICK, KEY, QUIT, WINDOW, CoreSession, Window
 from vdeck.library_model import Data, Library, Request, age, poll_interval
-from vdeck.library_view import amount
+from vdeck.library_view import Canvas, amount
 
 SNAPSHOT = Request("get_snapshot")
+UPDATE_STATUS = Request("get_update_status")
+RELEASE = {"success": True, "version": "0.5.1", "sha256": "a" * 64, "size": 1048576, "prerelease": False}
+TARGET = ("0.5.1", "a" * 64)
 
 
 def snapshot(state: str = "DISCONNECTED", **fields: object) -> Data:
@@ -24,7 +28,13 @@ def snapshot(state: str = "DISCONNECTED", **fields: object) -> Data:
         "success": True,
         "resolved_language": "ru",
         "runtime": {"state": state, "connection_id": None if state == "DISCONNECTED" else "one", **fields},
-        "settings": {"language": "ru", "kill_switch": False, "kill_switch_warning_seen": False, "auto_connect": False},
+        "settings": {
+            "language": "ru",
+            "kill_switch": False,
+            "kill_switch_warning_seen": False,
+            "auto_connect": False,
+            "desired_state": "OFF" if state == "DISCONNECTED" else "ON",
+        },
         "connections": [
             {"id": "one", "display_name": "Дом", "protocol": "wireguard"},
             {"id": "two", "display_name": "Дача", "protocol": "amneziawg"},
@@ -168,14 +178,174 @@ class LibraryTests(unittest.TestCase):
         self.press("down", "accept")
         self.assertEqual(self.app.busy, Request("premium_import", ("my-key.vpn",)))
 
+    def updates(self, **status: object) -> None:
+        self.press("settings", "next", "accept")
+        self.assertEqual(self.app.page, "updates")
+        self.assertEqual(self.app.busy, UPDATE_STATUS)
+        self.app.apply(UPDATE_STATUS, {"success": True, **status})
+        self.assertIsNone(self.app.busy)
+
     def test_updates_are_on_demand(self) -> None:
-        self.press("settings", "next")
-        self.assertIsNone(self.app.busy)
+        app = self.app
+        self.updates(updated_from="0.4.0")
+        self.assertIn("0.4.0", app.selected.description)
         self.press("accept")
-        self.assertEqual(self.app.busy, Request("check_update"))
-        self.app.apply(Request("check_update"), {"success": True, "version": "0.5.1"})
-        self.assertIn("0.5.1", self.app.notice)
-        self.assertIsNone(self.app.busy)
+        self.assertEqual(app.busy, Request("check_update"))
+        app.apply(Request("check_update"), RELEASE)
+        self.assertIn("0.5.1", app.selected.description)
+        self.assertIsNone(app.busy)
+        self.press("accept")
+        download = Request("download_update", TARGET)
+        self.assertEqual(app.busy, download)
+        self.assertTrue(app.update_progress(dict(RELEASE, received=524288)))
+        for bad in (
+            {"received": 0},
+            {"received": -1},
+            {"received": 1.1},
+            {"received": 1048577},
+            {"received": 900000, "sha256": "wrong"},
+            {"received": 900000, "size": 1000000},
+        ):
+            self.assertFalse(app.update_progress({**RELEASE, **bad}))
+        self.assertEqual(app.selected.value, "50%")
+        app.apply(download, RELEASE)
+        self.assertEqual(app.selected.key, "install")
+        self.press("accept")
+        self.assertEqual(app.selected.key, "back")
+        self.press("down", "accept")
+        prepare = Request("prepare_update", (*TARGET, "", ""))
+        self.assertEqual(app.busy, prepare)
+        app.apply(prepare, {"success": True, "installing": True, "version": "0.5.1"})
+        self.assertEqual(app.update_step, "installing")
+        app.apply(SNAPSHOT, {"success": False})
+        self.assertEqual(app.page, "updates")
+        self.assertEqual(app.selected.key, "close")
+        app.apply(SNAPSHOT, dict(snapshot(), version="0.5.1"))
+        self.assertEqual(app.update_step, "reopen")
+        self.press("back")
+        self.assertTrue(app.closing)
+
+    def test_install_requires_explicit_consent_for_the_same_vpn_session(self) -> None:
+        app = self.app
+        app.apply(SNAPSHOT, snapshot("CONNECTED", started_at="first"))
+        self.updates(**RELEASE, downloading=False)
+        self.press("accept")
+        self.assertEqual(app.selected.key, "back")
+        self.assertIn("напрямую", Canvas._update_hint(app))
+        self.press("down")
+        self.assertIn("Отключить VPN", app.selected.title)
+        app.apply(SNAPSHOT, snapshot("CONNECTED", started_at="new"))
+        self.assertEqual(app.selected.key, "install")
+        self.assertIsNone(app.busy)
+        self.press("accept", "back")
+        self.assertEqual(app.selected.key, "install")
+        self.press("accept", "down", "accept")
+        prepare = Request("prepare_update", (*TARGET, "one", "new"))
+        self.assertEqual(app.busy, prepare)
+        app.apply(prepare, {"success": False, "code": "UPDATE_SIGNATURE"})
+        self.assertIn("подпись", app.notice)
+        self.assertIsNone(app.release)
+        self.assertEqual(app.selected.key, "check_update")
+
+    def test_no_update_during_recovery_and_cleanup(self) -> None:
+        self.updates(**RELEASE)
+        for reply in (
+            snapshot("RECOVERING"),
+            snapshot("CONNECTED", checking_network=True, started_at="start"),
+            snapshot("CONNECTED"),
+            snapshot(firewall_active=True),
+            snapshot(cleanup_items=["interface"]),
+        ):
+            self.app.apply(SNAPSHOT, reply)
+            self.press("accept")
+            self.assertTrue(self.app.warning)
+            self.assertIsNone(self.app.busy)
+            self.assertIsNone(self.app.confirmed_session)
+
+    def test_update_channel_and_release_validation(self) -> None:
+        app = self.app
+        self.updates()
+        for malformed in (
+            dict(RELEASE, prerelease=True),
+            dict(RELEASE, version="../foo"),
+            dict(RELEASE, size=-1),
+            dict(RELEASE, sha256="short"),
+        ):
+            self.press("accept")
+            app.apply(Request("check_update"), malformed)
+            self.assertTrue(app.warning)
+            self.assertIsNone(app.release)
+        self.press("down", "accept")
+        toggle = Request("set_update_prereleases", (True,))
+        self.assertEqual(app.busy, toggle)
+        app.apply(toggle, {"success": True})
+        self.press("up", "accept")
+        app.apply(Request("check_update"), dict(RELEASE, prerelease=True))
+        self.assertEqual(app.selected.key, "download_update")
+        app.apply(SNAPSHOT, snapshot())
+        self.assertEqual(app.selected.key, "check_update")
+        self.press("back")
+        self.assertEqual(app.selected.key, "updates")
+
+    def test_update_recovery_from_decky_and_rollback(self) -> None:
+        app = self.app
+        self.updates(**RELEASE, downloading=True, received=524288)
+        self.assertEqual(app.selected.value, "50%")
+        app.apply(UPDATE_STATUS, dict(RELEASE, downloading=False))
+        self.assertEqual(app.selected.key, "install")
+        self.press("accept", "down", "accept")
+        app.apply(Request("prepare_update", (*TARGET, "", "")), {"success": False, "code": "CORE_UNAVAILABLE"})
+        self.assertEqual(app.update_step, "installing")
+        app.apply(UPDATE_STATUS, {"success": False, "code": "CORE_UNAVAILABLE"})
+        self.assertEqual(app.update_step, "installing")
+        app.apply(UPDATE_STATUS, {"success": True, "failed_version": "0.5.1"})
+        self.assertIn("0.5.1", app.selected.description)
+        self.assertTrue(app.warning)
+        self.assertEqual(app.selected.key, "check_update")
+
+    def test_update_progress_and_cancellation_use_independent_rpc(self) -> None:
+        app = self.app
+        self.updates()
+        self.press("accept")
+        app.apply(Request("check_update"), RELEASE)
+        self.press("accept")
+        cancelled = asyncio.Event()
+        calls: list[str] = []
+        events: list[Callable[[str, Data], None]] = []
+
+        async def wait(callback: Callable[[str, Data], None]) -> None:
+            events.append(callback)
+            await asyncio.Event().wait()
+
+        async def invoke(method: str, *args: object) -> Data:
+            calls.append(method)
+            if method == "download_update":
+                events[0]("update_progress", dict(RELEASE, received=524288))
+                await cancelled.wait()
+                return {"success": False, "code": "UPDATE_CANCELLED"}
+            if method == "cancel_update":
+                cancelled.set()
+            return snapshot() if method == "get_snapshot" else {"success": True}
+
+        session = CoreSession(Mock(listen=AsyncMock(side_effect=wait), call=AsyncMock(side_effect=invoke)))
+        self.addCleanup(session.close)
+        deadline = time.monotonic() + 3
+        while (app.progress != 50 or app.refreshing) and time.monotonic() < deadline:
+            session.tick(app, True)
+            time.sleep(0.005)
+        self.assertEqual(app.progress, 50)
+        self.assertIsNone(app.busy)
+        self.press("down", "accept")
+        self.assertEqual(app.busy, Request("cancel_update"))
+        while (session.download or app.busy) and time.monotonic() < deadline:
+            session.tick(app, True)
+            time.sleep(0.005)
+        self.assertTrue(cancelled.is_set())
+        self.assertIsNone(session.download)
+        self.assertNotIn("prepare_update", calls)
+        self.assertEqual(calls.count("download_update"), 1)
+        self.assertIn("get_update_status", calls)
+        self.assertNotEqual(app.update_step, "downloading")
 
     def test_metrics_and_hidden_polling(self) -> None:
         self.assertEqual(amount(3072, self.app), "3.0 КБ")
@@ -271,6 +441,12 @@ class LibraryTests(unittest.TestCase):
             event(BUTTON, 3)
             self.assertEqual(app.page, "settings")
             win.render(app)
+            self.updates(**RELEASE, downloading=True, received=524288)
+            win.render(app)
+            app.apply(UPDATE_STATUS, RELEASE)
+            self.press("accept")
+            win.render(app)
+            self.press("back", "back")
             event(KEY, scan=41)
             self.assertEqual(app.page, "home")
             event(WINDOW, 13)

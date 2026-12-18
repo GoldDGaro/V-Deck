@@ -154,6 +154,7 @@ class Canvas:
         page = {
             "home": t("Мои подключения", "My connections"),
             "settings": t("Настройки", "Settings"),
+            "updates": t("Обновления", "Updates"),
             "kill": "Kill Switch",
             "switch": t("Смена подключения", "Switch connection"),
             "files": t("Импорт", "Import")
@@ -191,6 +192,11 @@ class Canvas:
             )
             if row.description:
                 self.label(LEFT + 26, y + 69, row.description, 19, desc_color, limit=393 if row.value else 530)
+            if row.key == "progress":
+                width = LIST_WIDTH - 52
+                self.box(LEFT + 26, y + 78, width, 4, desc_color, 2, 0.25)
+                if app.progress:
+                    self.box(LEFT + 26, y + 78, width * app.progress // 100, 4, 0x095785 if focus else CYAN, 2)
             if row.value:
                 self.label(
                     LEFT + LIST_WIDTH - 22,
@@ -256,7 +262,9 @@ class Canvas:
             self.line([(935, 265), (967, 265)], color, 4)
         self.label(center, 416, label, 34, color, bold=True, align="center", limit=508)
         profile = app.profiles.get(app.active, {})
-        if app.unavailable:
+        if app.page == "updates" and app.update_step == "installing":
+            desc = t("Служба перезапускается", "Service is restarting")
+        elif app.unavailable:
             desc = t("Проверьте службу V-Deck", "Check the V-Deck service")
         elif not app.snapshot:
             desc = t("Читаем состояние…", "Reading status…")
@@ -369,7 +377,13 @@ class Canvas:
             t("При выходе из приложения VPN продолжит работать.", "The VPN stays connected when you close the app."),
         )
         if app.busy:
-            hint = t("Выполняем запрос…", "Working…")
+            hint = {
+                "check_update": t("Проверяем GitHub…", "Checking GitHub…"),
+                "prepare_update": t("Подготовка к установке…", "Preparing installation…"),
+                "cancel_update": t("Отменяем загрузку…", "Cancelling download…"),
+            }.get(app.busy.method, t("Выполняем запрос…", "Working…"))
+        elif app.page == "updates":
+            hint = self._update_hint(app)
         elif app.editing:
             hint = t(
                 "Откройте клавиатуру Steam + X. Нажмите Enter для сохранения.",
@@ -396,8 +410,37 @@ class Canvas:
             if app.selected.key.startswith("profile:"):
                 self._hint(335, "X", t("Диагностика", "Diagnostics"), "diagnostics")
             self._hint(590, "Y", t("Настройки", "Settings"), "settings")
-        self._hint(853, "B", t("Закрыть", "Close") if app.page == "home" else t("Назад", "Back"), "back")
+        close = app.page == "home" or (app.page == "updates" and app.update_step in {"installing", "reopen"})
+        self._hint(853, "B", t("Закрыть", "Close") if close else t("Назад", "Back"), "back")
         self._hint(1056, "A", t("Изменить", "Change") if launch_setting else t("Выбрать", "Select"), "accept")
+
+    @staticmethod
+    def _update_hint(app: Library) -> str:
+        t = app.tr
+        if app.update_step == "installing":
+            return t(
+                "Установка продолжится после закрытия приложения.", "Installation continues after closing the app."
+            )
+        if app.update_step == "reopen":
+            return t("Версия службы изменилась. Откройте V-Deck заново.", "Service version changed. Reopen V-Deck.")
+        if app.unavailable:
+            return t("Служба V-Deck недоступна.", "V-Deck service unavailable.")
+        if app.update_step == "confirm" and app.confirmed_session and app.confirmed_session[0]:
+            return t(
+                "VPN отключится. Трафик пойдёт напрямую, сетевая игра может потерять связь.",
+                "VPN will disconnect. Traffic will go directly over the network. Online games may lose connection.",
+            )
+        if app.update_step in {"confirm", "ready"}:
+            return t(
+                "Служба V-Deck и установленная панель Decky перезапустятся.",
+                "The V-Deck service and the Decky panel, if installed, will restart.",
+            )
+        if app.update_step == "downloading":
+            return t("Загрузка с GitHub. VPN останется в текущем состоянии.", "Downloading from GitHub. VPN unchanged.")
+        return t(
+            "Обновление затронет все установленные компоненты V-Deck.",
+            "Updates apply to all installed V-Deck components.",
+        )
 
     def _hint(self, x: int, letter: str, label: str, action: str) -> None:
         self.dot(x, 764, 16, WHITE)

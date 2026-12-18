@@ -38,6 +38,7 @@ type Release = {
 type Progress = { sha256: string; size: number; received: number };
 type State =
   | { step: "idle" | "checking" | "current" }
+  | { step: "installing"; version?: string }
   | {
       step: "available" | "cancelled" | "ready" | "preparing" | "prompted";
       release: Release;
@@ -159,13 +160,15 @@ export function UpdatesPage({
   const visible = usePanelVisible() !== false;
   const panel = useRef(0);
   const text = updateText[language];
-  const installer = !managed && hasInstaller();
+  const installer = managed || hasInstaller();
   const release = "release" in state ? state.release : undefined;
   const downloading = state.step === "downloading";
+  const installing = state.step === "installing";
   const resumed = downloading && state.resumed;
   const pending =
     busy ||
     downloading ||
+    installing ||
     state.step === "checking" ||
     state.step === "preparing";
 
@@ -205,16 +208,33 @@ export function UpdatesPage({
     return () => removeEventListener("update_progress", progress);
   }, [downloading, visible]);
 
-  // Restore the local cache on entry. Only a download started before this
-  // mount lacks a completion promise, so only that case needs a status poll.
+  // Local status only. An operation started elsewhere or handed off to
+  // the system service has no completion promise in this panel.
   useEffect(() => {
-    if (!visible || (state.step !== "idle" && !resumed)) return;
+    if (!visible || (state.step !== "idle" && !resumed && !installing)) return;
     let stopped = false;
     let timer: number | undefined;
+    let attempts = 0;
     const restore = async () => {
       const status = await getUpdateStatus().catch(() => undefined);
       if (stopped || inFlight.current) return;
-      if (status?.updated_from) setUpdatedFrom(status.updated_from);
+      if (installing && (!status?.success || status.installing)) {
+        // Decky normally reloads us first. Tolerate a temporary outage in
+        // case the service restarts or rolls back before Decky is stopped.
+        if (++attempts < 60) timer = window.setTimeout(restore, 2000);
+        else setError(text.unknown);
+        return;
+      }
+      if (managed && status?.success && status.installing) {
+        setError("");
+        setState({ step: "installing", version: status.version });
+        return;
+      }
+      if (status?.success && status.failed_version) {
+        setError((prev) => prev || `${text.failed} ${status.failed_version}.`);
+      } else if (status?.success && status.updated_from) {
+        setUpdatedFrom(status.updated_from);
+      }
       const cached = status?.success && readRelease(status, prereleases);
       if (cached && status.downloading) {
         setState((prev) => ({
@@ -229,6 +249,9 @@ export function UpdatesPage({
         if (resumed) timer = window.setTimeout(restore, 1000);
       } else if (cached) {
         setState({ step: "ready", release: cached });
+      } else if (installing) {
+        setState({ step: "idle" });
+        void refresh().catch(() => undefined);
       } else if (resumed) {
         setState((prev) =>
           prev.step === "downloading"
@@ -237,13 +260,23 @@ export function UpdatesPage({
         );
       }
     };
-    if (resumed) timer = window.setTimeout(restore, 1000);
+    if (installing) timer = window.setTimeout(restore, 2000);
+    else if (resumed) timer = window.setTimeout(restore, 1000);
     else void restore();
     return () => {
       stopped = true;
       window.clearTimeout(timer);
     };
-  }, [visible, state.step, resumed, prereleases]);
+  }, [
+    visible,
+    state.step,
+    resumed,
+    prereleases,
+    installing,
+    managed,
+    text,
+    refresh,
+  ]);
 
   function message(code?: string) {
     switch (code) {
@@ -266,7 +299,7 @@ export function UpdatesPage({
     try {
       const result = await checkUpdate();
       if (!result.success) {
-        setState(state);
+        setState(result.code === "UPDATE_BUSY" ? { step: "idle" } : state);
         return setError(message(result.code));
       }
       if (!result.version) return setState({ step: "current" });
@@ -305,7 +338,7 @@ export function UpdatesPage({
           return setState({ step: "cancelled", release: target });
         setError(message(result.code));
         return setState(
-          result.code === "UPDATE_CHANGED"
+          result.code === "UPDATE_CHANGED" || result.code === "UPDATE_BUSY"
             ? { step: "idle" }
             : { step: "available", release: target },
         );
@@ -376,11 +409,36 @@ export function UpdatesPage({
         connectedId ?? "",
         connectedId ? startedAt : "",
       );
+      // A managed install is already in the hands of the system service.
+      // It can stop Decky and the core before another RPC can complete.
+      if (
+        managed &&
+        result.success &&
+        result.installing &&
+        matches(result, target)
+      ) {
+        setState({ step: "installing", version: target.version });
+        return;
+      }
       const snapshot = await refresh().catch(() => undefined);
-      if (!result.success || !result.uri || !matches(result, target)) {
+      if (
+        managed ||
+        !result.success ||
+        !result.uri ||
+        !matches(result, target)
+      ) {
         const code = result.success ? "UPDATE_CHANGED" : result.code;
-        if (code !== "UPDATE_INVALID" && code !== "UPDATE_CHANGED")
+        if (
+          ![
+            "UPDATE_INVALID",
+            "UPDATE_CHANGED",
+            "UPDATE_SIGNATURE",
+            "UPDATE_BUSY",
+            "CORE_UNAVAILABLE",
+          ].includes(code)
+        ) {
           return retry(message(code));
+        }
         setState({ step: "idle" });
         return setError(message(code));
       }
@@ -396,7 +454,12 @@ export function UpdatesPage({
         retry(t(language, "updateInstaller"));
       }
     } catch {
-      retry(message());
+      if (managed) {
+        // The reply may have been lost during restart. Re-read the service
+        // state before offering another action.
+        setState({ step: "idle" });
+        setError(text.unknown);
+      } else retry(message());
     } finally {
       inFlight.current = false;
     }
@@ -408,7 +471,10 @@ export function UpdatesPage({
       <BackPanel language={language} onBack={keepVpn}>
         <PanelSection title={text.disconnect}>
           <PanelSectionRow>
-            <div style={cardStyle}>{text.warning}</div>
+            <div style={cardStyle}>
+              {text.warning}{" "}
+              {managed ? t(language, "updateShared") : text.direct}
+            </div>
           </PanelSectionRow>
           <PanelSectionRow>
             <ButtonItem layout="below" onClick={keepVpn}>
@@ -473,6 +539,16 @@ export function UpdatesPage({
           </ButtonItem>
         </PanelSectionRow>
         {notice !== error && <PanelAlert message={error} />}
+        {state.step === "installing" && (
+          <PanelSectionRow>
+            <div role="status" style={cardStyle}>
+              <strong>
+                {text.installing} {state.version}…
+              </strong>
+              <div>{t(language, "updateShared")}</div>
+            </div>
+          </PanelSectionRow>
+        )}
         {state.step === "current" && (
           <PanelSectionRow>
             <div role="status">
@@ -494,7 +570,7 @@ export function UpdatesPage({
                   )}{" "}
                   {release.version}
                 </strong>
-                {managed ? null : downloading ? (
+                {downloading ? (
                   <DownloadProgress
                     release={release}
                     received={state.received}
@@ -502,7 +578,8 @@ export function UpdatesPage({
                   />
                 ) : (
                   <div>
-                    ZIP · {megabytes(release.size, language)} {text.mb}
+                    {managed ? text.unified : "ZIP"} ·{" "}
+                    {megabytes(release.size, language)} {text.mb}
                   </div>
                 )}
                 {state.step === "cancelled" && <div>{text.cancelled}</div>}
@@ -515,11 +592,8 @@ export function UpdatesPage({
                   !downloading &&
                   !disconnected &&
                   !connectedId && <div>{t(language, "updateVPN")}</div>}
-                {managed && (
-                  <div>
-                    {t(language, "updateShared")} V-Deck-v{release.version}
-                    -Setup.run
-                  </div>
+                {managed && !downloading && (
+                  <div>{t(language, "updateShared")}</div>
                 )}
                 {!managed && !installer && (
                   <div>

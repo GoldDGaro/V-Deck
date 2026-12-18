@@ -140,16 +140,112 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("GitHub update workflow in Gaming Mode", () => {
-  it("never replaces just the plugin in a shared installation", async () => {
+describe("GitHub updates through the shared service", () => {
+  const installing = { ...release, installing: true };
+
+  it("downloads all components and schedules the update without Decky's ZIP installer", async () => {
+    const finish = pause(rpc.downloadUpdate);
+    decky.hasInstaller.mockReturnValue(false);
+    rpc.prepareUpdate.mockResolvedValueOnce(installing);
     open({ managed: true });
     check();
-    await screen.findByText(/V-Deck-v0.4.1-Setup.run/);
-    expect(screen.queryByRole("button", { name: download })).toBeNull();
-    expect(rpc.downloadUpdate).not.toHaveBeenCalled();
+    await waitButton(download);
+    expect(screen.getByText("All installed components · 24.0 MB")).toBeTruthy();
+    expect(screen.getByText(/Decky will restart/)).toBeTruthy();
+    click(download);
+    const progress = decky.addEventListener.mock.calls[0]?.[1];
+    act(() => progress({ ...release, received: release.size / 2 }));
+    expect(screen.getByText("Downloading · 50%")).toBeTruthy();
+    await finish(release);
+    expect(rpc.prepareUpdate).not.toHaveBeenCalled();
+    click(install);
+    await screen.findByText(/Installing V-Deck 0.4.1/);
+    expect(button("Check for updates").disabled).toBe(true);
+    expect(screen.queryByText(install)).toBeNull();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(rpc.prepareUpdate).toHaveBeenCalledExactlyOnceWith(
+      release.version,
+      release.sha256,
+      "",
+      "",
+    );
     expect(decky.requestInstall).not.toHaveBeenCalled();
   });
 
+  it("requires explicit consent to disconnect before applying a shared download", async () => {
+    rpc.getUpdateStatus.mockResolvedValueOnce(release);
+    rpc.prepareUpdate.mockResolvedValueOnce(installing);
+    open({ ...connected, managed: true, language: "ru" });
+    const disconnect = "Отключить VPN и установить";
+    fireEvent.click(await waitButton(disconnect));
+    expect(
+      screen.getByText(/Трафик пойдёт напрямую.*Decky перезапустится/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Если отменить установку в Decky/)).toBeNull();
+    click("Отмена");
+    expect(rpc.prepareUpdate).not.toHaveBeenCalled();
+    click(disconnect);
+    click("Подтвердить отключение VPN");
+    await screen.findByText(/Устанавливаем V-Deck 0.4.1/);
+    expect(rpc.prepareUpdate).toHaveBeenCalledExactlyOnceWith(
+      release.version,
+      release.sha256,
+      connected.connectedId,
+      connected.startedAt,
+    );
+    expect(decky.requestInstall).not.toHaveBeenCalled();
+  });
+
+  it("never requests a plugin-only install even if a ZIP URI is returned", async () => {
+    rpc.getUpdateStatus.mockResolvedValueOnce(release);
+    open({ managed: true });
+    fireEvent.click(await waitButton(install));
+    await screen.findByRole("alert");
+    expect(decky.requestInstall).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["UPDATE_SIGNATURE", "signature"],
+    ["UPDATE_INSTALL_FAILED", "start the installer"],
+  ])("handles %s without exposing service details", async (code, detail) => {
+    rpc.getUpdateStatus.mockResolvedValueOnce(release);
+    rpc.prepareUpdate.mockResolvedValueOnce({
+      success: false,
+      code,
+      message: "private failure",
+    });
+    open({ managed: true });
+    fireEvent.click(await waitButton(install));
+    expect((await screen.findByRole("alert")).textContent).toContain(detail);
+    expect(document.body.textContent).not.toContain("private failure");
+    expect(decky.requestInstall).not.toHaveBeenCalled();
+  });
+
+  it("observes a shared installation across an outage and reports a rollback", async () => {
+    vi.useFakeTimers();
+    rpc.getUpdateStatus
+      .mockResolvedValueOnce(installing)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue({ ...ok, failed_version: release.version });
+    open({ managed: true });
+    await act(async () => {});
+    expect(button("Check for updates").disabled).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(button("Check for updates").disabled).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Could not install V-Deck 0.4.1",
+    );
+    expect(button("Check for updates").disabled).toBe(false);
+    const count = rpc.getUpdateStatus.mock.calls.length;
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(rpc.getUpdateStatus).toHaveBeenCalledTimes(count);
+    expect(rpc.checkUpdate).not.toHaveBeenCalled();
+    expect(rpc.prepareUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe("GitHub update workflow in Gaming Mode", () => {
   it("reads only local status on entry and checks GitHub on demand", async () => {
     rpc.getUpdateStatus.mockResolvedValueOnce({ ...ok, updated_from: "0.3.1" });
     rpc.checkUpdate.mockResolvedValueOnce(ok);

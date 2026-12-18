@@ -7,7 +7,7 @@ const translations = {
     settings: "Settings",
     updates: "Updates",
     updateShared:
-      "Use the unified installer to update the service and both interfaces together.",
+      "Decky will restart. If V-Deck is open in Steam, reopen it after the update.",
     coreOffline:
       "VPN status unknown. Check the V-Deck service or run Setup again.",
     coreMismatch: "Update both interfaces with the V-Deck installer.",
@@ -30,7 +30,11 @@ const translations = {
       "Could not reach GitHub. Check your connection and try again.",
     updateInvalid: "Could not verify this release. Installation stopped.",
     updateChanged: "The release changed. Check for updates again.",
-    updateStorage: "Could not save the ZIP. Check available storage.",
+    updateStorage: "Could not save the update. Check available storage.",
+    updateSignature:
+      "Could not verify the update signature. Installation stopped. Check for updates again later.",
+    updateInstallFailed:
+      "Could not start the installer. Check the VPN status and try again.",
     updateBusy:
       "An update operation is already in progress. Try again shortly.",
     updateLimit: "GitHub request limit reached. Try again later.",
@@ -152,7 +156,7 @@ const translations = {
     settings: "Настройки",
     updates: "Обновления",
     updateShared:
-      "Для обновления службы и интерфейсов запустите единый установщик.",
+      "Decky перезапустится. Если V-Deck открыт в Steam, запустите его заново после обновления.",
     coreOffline:
       "Состояние VPN неизвестно. Проверьте службу V-Deck или запустите установщик ещё раз.",
     coreMismatch: "Обновите оба интерфейса через установщик V-Deck.",
@@ -178,7 +182,11 @@ const translations = {
       "Не удалось проверить файлы обновления. Установка остановлена.",
     updateChanged: "Релиз изменился. Проверьте обновления ещё раз.",
     updateStorage:
-      "Не удалось сохранить ZIP. Проверьте свободное место на диске.",
+      "Не удалось сохранить обновление. Проверьте свободное место на диске.",
+    updateSignature:
+      "Не удалось проверить подпись обновления. Установка остановлена. Проверьте обновления позже.",
+    updateInstallFailed:
+      "Не удалось запустить установку. Проверьте состояние VPN и повторите попытку.",
     updateBusy: "Обновление уже выполняется. Повторите попытку чуть позже.",
     updateLimit: "Достигнут лимит запросов к GitHub. Попробуйте позже.",
     updateFailed: "Произошла ошибка. Проверьте обновления ещё раз.",
@@ -310,6 +318,8 @@ const stableErrorKeys: Record<string, TranslationKey> = {
   CORE_INCOMPATIBLE: "coreMismatch",
   UPDATE_NETWORK: "updateNetwork",
   UPDATE_INVALID: "updateInvalid",
+  UPDATE_SIGNATURE: "updateSignature",
+  UPDATE_INSTALL_FAILED: "updateInstallFailed",
   UPDATE_CHANGED: "updateChanged",
   UPDATE_STORAGE: "updateStorage",
   UPDATE_VPN_ACTIVE: "updateVPN",

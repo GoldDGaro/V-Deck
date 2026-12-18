@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
 import zipfile
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -29,7 +33,7 @@ LAUNCH_FILES = {
 }
 
 
-def build_bundle(target: Path, *, corrupt=None, omit=None):
+def build_bundle(target: Path, *, corrupt=None, omit=None, version="0.5.0-alpha.1"):
     data = {
         **LAUNCH_FILES,
         "launch.py": b"entry",
@@ -42,10 +46,11 @@ def build_bundle(target: Path, *, corrupt=None, omit=None):
         "py_modules/vdeck/library_view.py": b"view",
         "py_modules/vdeck/legacy_validation.py": b"validation",
         "py_modules/vdeck/steam_entry.py": b"shortcuts",
+        "py_modules/vdeck/release_version.py": b"versions",
         "main.py": b"plugin",
         "dist/index.js": b"panel",
         "plugin.json": b'{"name":"V-Deck","flags":["root"]}',
-        "package.json": b'{"version":"0.5.0-alpha.1"}',
+        "package.json": json.dumps({"version": version}).encode(),
         "backend/versions.json": b'{"components":{}}',
         "v-deck.service": (REPO / "setup/v-deck.service").read_bytes(),
         "assets/v-deck.svg": b"icon",
@@ -60,6 +65,7 @@ def build_bundle(target: Path, *, corrupt=None, omit=None):
         bundle.writestr("__main__.py", b"installer")
         bundle.writestr("vdeck/__init__.py", b"")
         bundle.writestr("vdeck/steam_entry.py", b"shortcuts")
+        bundle.writestr("vdeck/release_version.py", b"versions")
         for name, content in data.items():
             bundle.writestr("V-Deck/" + name, content)
 
@@ -113,6 +119,15 @@ class SetupTests(unittest.TestCase):
         with zipfile.ZipFile(self.package) as bundle:
             installer.deploy(bundle, self.uid, self.home, set(selected), migrate=migrate)
 
+    def upgrade(self, source="0.5.0-alpha.1", target="0.5.0-alpha.2"):
+        with (
+            zipfile.ZipFile(self.package) as bundle,
+            patch.object(installer, "preflight"),
+            patch.object(installer.pwd, "getpwuid", return_value=Mock(pw_dir=str(self.home))),
+            patch.object(installer, "legacy_settings", side_effect=AssertionError("No legacy migration")),
+        ):
+            installer.deploy(bundle, upgrade=(source, target))
+
     def old_decky(self):
         self.panel.mkdir(parents=True)
         (self.panel / "plugin.json").write_text('{"name":"V-Deck","flags":["root"]}')
@@ -141,6 +156,155 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(managed_installation(self.marker))
         self.deploy("library")
         self.assertEqual((self.profiles / "sentinel").read_text(), "profile")
+
+    def test_apply_update_cli_is_noninteractive_and_cannot_select_components(self):
+        args = [str(self.package), "--apply-update", "0.5.0-alpha.1", "0.5.0-alpha.2"]
+        with (
+            patch.object(sys, "argv", args),
+            patch.object(sys, "stderr", io.StringIO()),
+            patch.object(installer.os, "geteuid", return_value=1000) as euid,
+            patch.object(installer.os, "umask") as umask,
+            patch.object(installer, "deploy") as deploy,
+            patch.object(installer, "dialog", side_effect=AssertionError("No UI")),
+            patch.object(installer, "sync_steam", side_effect=AssertionError("No shortcuts")),
+            patch.object(installer, "steam_accounts", side_effect=AssertionError("No accounts")),
+        ):
+            self.assertEqual(installer.main(), 1)
+            deploy.assert_not_called()
+            umask.assert_not_called()
+            euid.return_value = 0
+            self.assertEqual(installer.main(), 0)
+            umask.assert_called_once_with(0o022)
+            self.assertEqual(deploy.call_args.kwargs, {"upgrade": tuple(args[-2:])})
+            for extra in (
+                ["--remove"],
+                ["--components", "decky"],
+                ["--account", "1"],
+                ["--deploy"],
+                ["--no-migrate"],
+                ["--uid", "1000"],
+                ["--sync"],
+            ):
+                with self.subTest(extra=extra), patch.object(sys, "argv", args + extra), self.assertRaises(SystemExit):
+                    installer.main()
+            deploy.assert_called_once()
+
+    def test_library_update_preserves_profiles_and_uses_installed_components(self):
+        self.deploy("library")
+        profile = self.profiles / "sentinel"
+        profile.write_text("preserve")
+        original = profile.stat().st_ino
+        build_bundle(self.package, version="0.5.0-alpha.2")
+        self.actions.clear()
+        self.upgrade()
+        self.assertEqual(
+            json.loads(self.marker.read_text()),
+            {"uid": self.uid, "library": True, "decky": False, "version": "0.5.0-alpha.2"},
+        )
+        self.assertTrue((self.app / "bin/v-deck").is_file())
+        self.assertFalse(any(installer.DECKY in action for action in self.actions))
+        self.assertEqual((profile.read_text(), profile.stat().st_ino), ("preserve", original))
+        self.assertIn(installer.CORE, self.running)
+
+    def test_apply_update_never_installs_unmanaged_or_stale_packages(self):
+        build_bundle(self.package, version="0.5.0-alpha.2")
+        with self.assertRaises((OSError, installer.SetupError)):
+            self.upgrade()
+        self.assertFalse(self.base.exists())
+        self.deploy("library")
+        self.actions.clear()
+        for source, target, packaged in (
+            ("0.5.0-alpha.1", "0.5.0-alpha.3", "0.5.0-alpha.3"),
+            ("0.5.0-alpha.2", "0.5.0-alpha.2", "0.5.0-alpha.2"),
+            ("0.5.0-alpha.2", "0.5.0-alpha.1", "0.5.0-alpha.1"),
+            ("0.5.0-alpha.2", "0.5.0-alpha.3", "0.5.0-alpha.4"),
+            ("0.5.0-alpha.2", "invalid", "invalid"),
+        ):
+            with self.subTest(source=source, target=target, packaged=packaged), self.assertRaises(installer.SetupError):
+                build_bundle(self.package, version=packaged)
+                self.upgrade(source, target)
+        build_bundle(self.package, version="0.5.0-alpha.10")
+        before = self.marker.read_text()
+        for edit in ({"uid": True}, {"uid": 0}, {"uid": 1001}, {"library": False}, {"decky": 1}, {"decky": True}):
+            with self.subTest(edit=edit), self.assertRaises(installer.SetupError):
+                self.marker.write_text(json.dumps({**json.loads(before), **edit}))
+                self.upgrade("0.5.0-alpha.2", "0.5.0-alpha.10")
+        self.assertFalse(self.actions)
+        self.marker.write_text(before)
+        self.upgrade("0.5.0-alpha.2", "0.5.0-alpha.10")
+
+    def test_apply_update_respects_setup_lock_and_active_network(self):
+        self.deploy("library")
+        build_bundle(self.package, version="0.5.0-alpha.2")
+        self.actions.clear()
+        with (self.base / "setup.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                self.upgrade()
+        runtime = self.profiles / "runtime"
+        runtime.mkdir()
+        for record in ({"state": "CONNECTED"}, {"connection_id": "session"}, {"error_code": "CLEANUP_PENDING"}):
+            (runtime / "runtime.json").write_text(json.dumps(record))
+            with self.subTest(record=record), self.assertRaises(installer.SetupError):
+                self.upgrade()
+        self.assertFalse(self.actions)
+
+    def test_update_rolls_back_before_restarting_previous_core(self):
+        self.deploy("library")
+        previous = self.marker.read_bytes()
+        (self.app / "old").touch()
+        build_bundle(self.package, version="0.5.0-alpha.2")
+        self.fail = installer.CORE
+        with self.assertRaisesRegex(installer.SetupError, "start failure"):
+            self.upgrade()
+        self.assertTrue((self.app / "old").is_file())
+        self.assertEqual(self.marker.read_bytes(), previous)
+        self.assertIn(installer.CORE, self.running)
+        self.assertTrue(self.enabled)
+        self.upgrade()
+        self.assertFalse((self.app / "old").exists())
+
+    def test_managed_panel_update_and_rollback(self):
+        if sys.platform != "linux":
+            # Only Linux provides /proc/self/fd. Exercise the transaction on other hosts too.
+            handles = patch.object(installer, "pinned", lambda root, *parts: nullcontext(root.joinpath(*parts)))
+            handles.start()
+            self.addCleanup(handles.stop)
+        self.panel.parent.mkdir(parents=True)
+        for selected in (["decky"], ["library", "decky"]):
+            with self.subTest(selected=selected):
+                build_bundle(self.package)
+                self.deploy(*selected)
+                build_bundle(self.package, version="0.5.0-alpha.2")
+                previous = self.marker.read_bytes()
+                self.fail = installer.DECKY
+                with self.assertRaisesRegex(installer.SetupError, "start failure"):
+                    self.upgrade()
+                self.assertEqual(self.marker.read_bytes(), previous)
+                self.assertEqual(self.running, {installer.DECKY, installer.CORE})
+                self.assertEqual(json.loads((self.panel / "package.json").read_text())["version"], "0.5.0-alpha.1")
+                self.assertEqual(json.loads((self.app / "package.json").read_text())["version"], "0.5.0-alpha.1")
+                self.assertEqual(self.actions[-1], ("start", installer.DECKY))
+
+                def timeout(command, *args, check=True):
+                    if command == "enable" and not check:
+                        raise subprocess.TimeoutExpired(command, 105)
+                    return self.systemctl(command, *args, check=check)
+
+                self.fail = installer.DECKY
+                with patch.object(installer, "systemctl", timeout), self.assertRaises(subprocess.TimeoutExpired):
+                    self.upgrade()
+                self.assertEqual(self.marker.read_bytes(), previous)
+                self.assertEqual(self.running, {installer.DECKY, installer.CORE})
+                self.upgrade()
+                self.assertEqual(json.loads((self.panel / "package.json").read_text())["version"], "0.5.0-alpha.2")
+                self.assertEqual(json.loads((self.panel / "plugin.json").read_text())["flags"], [])
+                self.assertEqual((self.app / "bin/v-deck").exists(), "library" in selected)
+                (self.panel / "managed-client").unlink()
+                build_bundle(self.package, version="0.5.0-alpha.3")
+                with self.assertRaisesRegex(installer.SetupError, "not managed"):
+                    self.upgrade("0.5.0-alpha.2", "0.5.0-alpha.3")
+                (self.panel / "managed-client").touch()
 
     def test_launch_files_verified_before_install(self):
         for name in LAUNCH_FILES:

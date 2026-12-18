@@ -15,6 +15,10 @@ if __name__ == "__main__":
         from vdeck.legacy_validation import validate_profiles
 
         validate_profiles(Path(sys.argv[2]))
+    elif sys.argv[1:] == ["update"] and os.geteuid() == 0:
+        from vdeck.managed_update import run_worker
+
+        raise SystemExit(run_worker())
     elif len(sys.argv) == 3 and sys.argv[1] == "core" and os.geteuid() == 0:
         from vdeck.core import main
 

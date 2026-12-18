@@ -17,9 +17,10 @@ and root. Any process with that UID can request VPN operations. The service acce
 bounded imports by value and keeps the user's home inaccessible in the systemd unit. Setup manages the Steam shortcut
 as the desktop user. It skips Steam database edits when Steam is running or no unique account is selected.
 
-Only run trusted installer builds. Verify the release digest before opening the installer. The internal file list
-detects damaged payloads but cannot authenticate the package publisher. The shared service cannot install arbitrary
-ZIPs or update itself through its local socket. Apply a matching Setup package to update both interfaces.
+Install alpha.5 from a trusted source. The initial Setup package or standalone ZIP supplies the public key for
+subsequent updates. Check the release digest before opening a downloaded installer. A checksum from the same
+download location and the internal file list can detect damage but cannot independently authenticate a publisher.
+Manual installation bypasses the running updater's signature checks.
 
 Network cleanup is ownership-scoped.
 
@@ -31,11 +32,37 @@ Network cleanup is ownership-scoped.
 
 Secrets live in connection credential/config files with mode `0600` under directories with mode `0700`. They are not stored in shared metadata or passed on process command lines. Log and report sanitizers redact WireGuard keys, OpenVPN inline keys/certificates, passwords, tokens, and common credential forms. Public IPs are masked in exported reports.
 
-## In-plugin updates for the standalone Decky ZIP
+## Signed GitHub updates from alpha.5
 
-Manual checks read the public GitHub Releases API for `GoldDGaro/V-Deck` over HTTPS. Only newer versions with the exact installer filename and a GitHub SHA-256 digest are eligible. V-Deck rechecks GitHub metadata at download time, validates file size, SHA-256, plugin identity, version, archive paths, CRCs and available space. It then revalidates the cached ZIP offline against that selection before disconnecting the explicitly confirmed VPN session. If that session has changed, the request is rejected. The hash and ZIP both come from GitHub. This verifies integrity and still requires trust in the repository and its release process.
+V-Deck checks the public GitHub Releases API for `GoldDGaro/V-Deck` over HTTPS on request. Test releases require
+opt-in. The updater only accepts a newer version with the expected asset name, size, GitHub SHA-256 digest and
+matching detached signature. It builds the download URL from the validated tag and rechecks release metadata
+before downloading. The shared installation uses `-Setup.run`. The standalone plugin uses `.zip`.
 
-Decky receives a local ZIP path and the expected digest. Its internal installer controls confirmation, replacement and reload. Decky 3.3.1 may remove the previous plugin before extraction, so keep original profiles and a known working installer available. V-Deck keeps settings outside the plugin folder and clears staged update files on the next plugin startup.
+V-Deck checks the downloaded bytes against the digest and verifies the accompanying `.sig` with
+`/usr/bin/openssl` using RSA-3072 and SHA-256. The trusted public key comes from
+`py_modules/vdeck/update-key.pem` in the running installation. Missing signatures, verification failures and an
+unavailable verifier block installation. Archive checks include file paths, expanded size, CRCs, application
+identity and version. V-Deck rechecks the staged file offline before installation. Disconnecting an active VPN
+requires confirming the current session. A session change invalidates the request.
+
+### Shared installation
+
+The service accepts version and digest identifiers for its own release selection. Local clients cannot supply
+a command, an installer path or a download URL. The desktop UID remains a trust boundary for update requests.
+A temporary systemd service revalidates the signed installer and runs it outside the VPN service so the latter
+can restart. The installer locks the existing installation, checks the owner, components and source and target
+versions, and requires an idle network. This path does not migrate profiles or edit Steam shortcuts.
+
+Setup keeps the previous application, panel and service unit until the new services start. It attempts to
+restore them on installation or startup errors. This is not a backup against power loss or storage failure.
+Keep original configurations and a trusted installer separately.
+
+### Standalone Decky ZIP
+
+Decky receives a local ZIP path and expected digest. Its internal installer controls confirmation, replacement
+and reload. Decky 3.3.1 may remove the previous plugin before extraction. Automatic rollback is unavailable.
+V-Deck keeps settings outside the plugin folder and clears staged update files on the next plugin startup.
 
 ## Reporting a vulnerability
 

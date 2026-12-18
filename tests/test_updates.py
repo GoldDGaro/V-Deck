@@ -29,7 +29,17 @@ def release(version=VERSION, data=b"installer", **fields):
         "state": "uploaded",
         "digest": f"sha256:{hashlib.sha256(data).hexdigest()}",
     }
-    return {"tag_name": f"v{version}", "draft": False, "prerelease": False, "assets": [asset], **fields}
+    return {
+        "tag_name": f"v{version}",
+        "draft": False,
+        "prerelease": False,
+        "assets": [asset, signature_asset(asset)],
+        **fields,
+    }
+
+
+def signature_asset(asset):
+    return {"name": asset["name"] + ".sig", "state": "uploaded", "size": updates.SIGNATURE_SIZE}
 
 
 def installer(*, plugin_name="V-Deck", flags=("root",), extra=None, **package):
@@ -112,6 +122,9 @@ class GitHubUpdateTests(unittest.IsolatedAsyncioTestCase):
         self.runtime.mkdir()
         self.stage = self.runtime / "updates"
         self.opener = Mock()
+        verifier = patch.object(updates, "verify_signature")
+        verifier.start()
+        self.addCleanup(verifier.stop)
 
     async def fetch(self, *responses, expected=None):
         self.opener.open.side_effect = responses
@@ -127,7 +140,12 @@ class GitHubUpdateTests(unittest.IsolatedAsyncioTestCase):
     async def prepare(self, data, *, received=None):
         metadata = json.dumps([release(data=data)]).encode()
         expected = (VERSION, hashlib.sha256(data).hexdigest())
-        return await self.fetch(Response(metadata), Response(data if received is None else received), expected=expected)
+        return await self.fetch(
+            Response(metadata),
+            Response(data if received is None else received),
+            Response(bytes(updates.SIGNATURE_SIZE)),
+            expected=expected,
+        )
 
     async def test_check_only_reads_metadata_and_prepare_stages_a_private_verified_zip(self):
         data = installer()
@@ -141,7 +159,12 @@ class GitHubUpdateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(staged.stat().st_mode & 0o077, 0)
         self.assertEqual(
             [call.args[0].full_url for call in self.opener.open.call_args_list],
-            [updates.RELEASES, updates.RELEASES, f"{updates.DOWNLOADS}/v{VERSION}/V-Deck-v{VERSION}.zip"],
+            [
+                updates.RELEASES,
+                updates.RELEASES,
+                f"{updates.DOWNLOADS}/v{VERSION}/V-Deck-v{VERSION}.zip",
+                f"{updates.DOWNLOADS}/v{VERSION}/V-Deck-v{VERSION}.zip.sig",
+            ],
         )
 
     async def test_changed_asset_rejected_before_download(self):
