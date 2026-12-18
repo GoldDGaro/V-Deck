@@ -1,18 +1,41 @@
 # V-Deck
 
-**VPN на Steam Deck из Gaming Mode.** [English](#english)
+**VPN на Steam Deck из библиотеки Steam и боковой панели [Decky Loader](https://decky.xyz/).** · [English](#english)
 
-Управляйте одним VPN из библиотеки Steam и панели [Decky Loader](https://decky.xyz/). Можно установить любой из интерфейсов или оба сразу.
-Нужен собственный сервер или действующая подписка VPN-провайдера.
-V-Deck не предоставляет VPN-сервис и не является официальным приложением Amnezia.
+Выберите профиль в библиотеке Steam, нажмите **A** и закройте V-Deck кнопкой **B**. VPN продолжит работать. Во время игры нажмите **•••**, чтобы проверить соединение или отключиться через Decky. Оба интерфейса используют одни профили, настройки и сеанс. Приложение из библиотеки работает и без Decky Loader.
 
-> [!IMPORTANT]
-> Предварительная версия. Совместимость зависит от конфигурации и сети.
-> Полная поддержка всех протоколов, длительная стабильность и отсутствие
-> DNS/IPv6-утечек не гарантируются. Проверка на устройствах продолжается.
+**[Скачать установщик для SteamOS x86-64](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.2/V-Deck-v0.5.0-alpha.2-Setup.run)** · [Установка](#установка) · [Все файлы релиза](https://github.com/GoldDGaro/V-Deck/releases/tag/v0.5.0-alpha.2) · [Исходники](https://github.com/GoldDGaro/V-Deck/tree/v0.5.0-alpha.2)
 
-**[Версии на GitHub](https://github.com/GoldDGaro/V-Deck/releases)** ·
-[Установка](#установка) · [English](#english) · [Changelog](CHANGELOG.md)
+> **0.5.0-alpha.2 — предварительная версия.** Сохраните копию конфигураций перед установкой. Для подключения нужен свой сервер или подписка VPN-провайдера. V-Deck — независимый проект, не связанный с Amnezia.
+
+## Скриншоты
+
+### Приложение из библиотеки Steam
+
+На главном экране видны выбранный профиль, страна, время сеанса, пинг через VPN и объём трафика.
+
+![V-Deck в библиотеке Steam. Подключение Amnezia Premium активно, выбран сервер в Германии.](docs/screenshots/library-home.png)
+
+<details>
+<summary>Как выглядят восстановление связи и настройки</summary>
+
+После обрыва связи V-Deck показывает номер попытки восстановления.
+
+![Вторая попытка восстановления VPN из пяти](docs/screenshots/library-recovery.png)
+
+В настройках можно включить автоподключение и Kill Switch, сменить язык или проверить обновления на GitHub.
+
+![Настройки V-Deck рядом с состоянием текущего подключения](docs/screenshots/library-settings.png)
+
+</details>
+
+### Панель Decky Loader
+
+| Подключение | Диагностика | Настройки |
+| :---: | :---: | :---: |
+| ![Карточка того же сеанса в панели Decky](docs/screenshots/decky-connected.png) | ![Проверка туннеля, маршрутов и доступа в интернет](docs/screenshots/decky-diagnostics.png) | ![Обновления, автоподключение и уведомления Decky](docs/screenshots/decky-settings.png) |
+
+*Снимки сделаны на тестовом стенде с демонстрационными данными. Стенд воспроизводит оболочку Decky. Внешний вид на консоли может немного отличаться.*
 
 ## Возможности
 
@@ -20,37 +43,46 @@ V-Deck не предоставляет VPN-сервис и не является
 | --- | --- |
 | AmneziaWG | `.conf`, поддерживаемые нативные Amnezia `.vpn` |
 | Amnezia Premium | Ключ подписки `.vpn`, выбор доступной страны |
-| WireGuard | `.conf`; kernel и userspace fallback |
-| OpenVPN | `.ovpn`; необходимы локально заданные маршруты и DNS |
-| Xray Reality — экспериментально | Клиентский JSON или одна ссылка `vless://` в файле; VLESS TCP/RAW |
+| WireGuard | `.conf`, модуль ядра или клиент в пользовательском пространстве |
+| OpenVPN | `.ovpn` с локально заданными маршрутами и DNS |
+| Xray Reality — экспериментально | Клиентский JSON или одна ссылка `vless://` в файле (VLESS TCP/RAW) |
 
 - Одно активное подключение, переименование и удаление профилей.
 - Автоподключение и восстановление после обрыва.
-- Опциональный Kill Switch; ручное отключение разрешает обычный интернет.
+- Kill Switch по выбору пользователя. Ручное отключение VPN возвращает прямой доступ в интернет.
 - Диагностика состояния, пинг через VPN, ручная проверка внешнего IPv4.
 - Русский и английский интерфейс.
-- Дневные логи: текущий и два предыдущих дня.
+- Локальные журналы за сегодня и два предыдущих дня.
 
 Предварительный замер задержки Premium-локаций до добавления не поддерживается.
-Для смены страны сначала отключите профиль. Не все форматы Xray поддерживаются;
+Для смены страны сначала отключите профиль. Не все форматы Xray поддерживаются.
 OpenVPN с маршрутами и DNS только от server push не поддерживается.
 
 ## Установка
 
 ### Единый установщик 0.5.0-alpha.2
 
-1. Сохраните исходные конфигурации, отключите VPN и выйдите из Steam в Desktop Mode.
-2. Запустите `sh ~/Downloads/V-Deck-v0.5.0-alpha.2-Setup.run` от обычного пользователя. Выберите приложение Steam, интеграцию с Decky или оба интерфейса. Для установки потребуется пароль администратора.
-3. В Gaming Mode найдите V-Deck среди сторонних игр. В приложении A выполняет выбранное действие, B возвращает назад или закрывает окно, X открывает диагностику, Y открывает настройки. После закрытия приложения служба продолжает следить за VPN.
+1. В Desktop Mode скачайте [Setup.run](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.2/V-Deck-v0.5.0-alpha.2-Setup.run) в папку Downloads. Сравните SHA-256 файла со строкой для `-Setup.run` в [SHA256SUMS.txt](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.2/SHA256SUMS.txt).
+2. Сохраните исходные конфигурации, отключите VPN и полностью выйдите из Steam.
+3. Откройте Konsole от обычного пользователя и запустите установщик.
+
+   ```sh
+   sh ~/Downloads/V-Deck-v0.5.0-alpha.2-Setup.run
+   ```
+
+4. Выберите приложение в библиотеке, панель Decky или оба интерфейса. Для установки общей службы понадобится пароль администратора. Для панели заранее установите Decky Loader.
+5. Вернитесь в Gaming Mode. Откройте V-Deck в библиотеке среди сторонних игр или в панели Decky. Выберите **Добавить VPN**, импортируйте конфигурацию или ключ Premium и подключитесь.
+
+В приложении **A** выполняет выбранное действие, **B** возвращает назад или закрывает окно, **X** открывает диагностику, **Y** открывает настройки.
 
 Приложение использует системные Python 3.10+, SDL2 и Cairo. Для панели нужен Decky Loader в стандартном каталоге. Установщик копирует доступные профили и настройки V-Deck из предыдущей версии при первом переходе. Снятие галочки у установленного компонента убирает этот интерфейс. Для обновления общей службы и обоих интерфейсов запустите новый Setup. В этой альфе из Gaming Mode доступна проверка новых версий.
 
-[Пошаговая установка, регистрация ярлыка, проверка и удаление](TESTING-0.5.0.md)
+[Пошаговая установка, регистрация ярлыка, проверка и удаление](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.2/TESTING-0.5.0.md)
 
 ### Отдельный ZIP для Decky без общей службы
 
 1. Установите Decky Loader на Steam Deck.
-2. В разделе Assets нужного релиза скачайте **V-Deck-vX.Y.Z.zip**. Архив с суффиксом `-source` содержит исходники.
+2. Скачайте [ZIP плагина 0.5.0-alpha.2](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.2/V-Deck-v0.5.0-alpha.2.zip). Этот вариант не добавляет приложение в библиотеку и не используется поверх общей установки. Архив с суффиксом `-source` содержит исходники.
 3. Перед обновлением отключите VPN и сохраните исходные конфигурации.
 4. В Decky откройте Settings → Developer → установку плагина из ZIP.
 5. Откройте V-Deck → «Добавить VPN», нажмите «Выбрать файл конфигурации», проверьте протокол и имя, затем завершите импорт.
@@ -67,25 +99,24 @@ OpenVPN с маршрутами и DNS только от server push не под
 
 V-Deck обращается к GitHub только по запросу. GitHub видит IP-адрес и версию плагина. Профили и ключи остаются на устройстве. Установка использует внутренний интерфейс Decky Loader 3.3.1. Если он недоступен, установите ZIP через Decky → Settings → Developer. Держите копии конфигураций отдельно на случай сбоя установки.
 
-### Использование
+## Использование
 
 - Кнопка **B** возвращает на предыдущий экран. После диагностики фокус возвращается к выбранному профилю.
 - При закрытой панели опрос полного состояния приостанавливается. Фоновый монитор продолжает следить за соединением и передаёт события уведомлений.
 - Если подключение не удалось, «Сбросить ошибку» становится доступно после полной очистки сетевых настроек. При оставшихся изменениях воспользуйтесь «Завершить отключение».
-
 - После пробуждения дождитесь окончания проверки. Если восстановление остановилось, проверьте Wi-Fi и повторите подключение. Чтобы вернуться к прямому доступу, выключите VPN. Если остались настройки V-Deck, нажмите «Завершить отключение».
 - Активный профиль идёт первым, за ним идут избранные. В «Управлении» можно добавить профиль в избранное. В диагностике видны до 10 последних событий профиля из 100 локальных событий плагина. При удалении профиля его события стираются.
 - Пинг на карточке относится к текущему сеансу. Через две минуты без нового замера значение скрывается. Для Xray ICMP недоступен. Счётчики трафика относятся к интерфейсу VPN. В настройках можно выбрать все уведомления Decky, только ошибки (по умолчанию) или отключить их.
 - В «Amnezia Premium» список сохранённых подписок и стран открывается локально. Запрос новой конфигурации может занять слот устройства. Дата обновления относится к конфигурации. Срок оплаты подписки плагин не определяет. Удаление профиля сохраняет ключ. Удаление подписки с Deck удаляет также профиль и ключ из хранилища плагина. Исходный файл и подписка у провайдера сохраняются.
 
-[Проверка отдельного плагина 0.4 и сетевой стенд](TESTING-0.4.0.md)
+[Проверка отдельного плагина 0.4 и сетевой стенд](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.2/TESTING-0.4.0.md)
 
-Docker и отдельная установка VPN-клиентов на Steam Deck не нужны: бинарники входят
+Docker и отдельная установка VPN-клиентов на Steam Deck не нужны. Бинарники входят
 в ZIP, Python предоставляет Decky. Плагину необходимы повышенные права для управления сетью.
 
 ## Диагностика и приватность
 
-Пинг через VPN не равен задержке конкретного приложения. Изменение внешнего IPv4
+Проверка на физических устройствах продолжается. Совместимость с конкретной конфигурацией и стабильность долгих сеансов зависят от сети и провайдера. Пинг через VPN не равен задержке конкретного приложения. Изменение внешнего IPv4
 не доказывает отсутствие DNS/IPv6-утечек. При ошибке отключите VPN и запишите код.
 
 Телеметрии нет. Проверка внешнего IPv4 по кнопке обращается к ipify/icanhazip по HTTPS.
@@ -96,21 +127,20 @@ Docker и отдельная установка VPN-клиентов на Steam 
 
 ## Лицензия и безопасность
 
-- [Безопасность](SECURITY.md)
-- [Лицензии компонентов](THIRD_PARTY_NOTICES.md), [соответствующие исходники](SOURCE_OFFER.md)
+- [История изменений](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.2/CHANGELOG.md) · [Все версии](https://github.com/GoldDGaro/V-Deck/releases)
+- [Безопасность](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.2/SECURITY.md)
+- [Лицензии компонентов](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.2/THIRD_PARTY_NOTICES.md), [соответствующие исходники](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.2/SOURCE_OFFER.md)
 
-Оригинальный код: **PolyForm Noncommercial 1.0.0** — source-available,
-не OSI open source. Сторонние компоненты сохраняют собственные лицензии.
+На оригинальный код распространяется [PolyForm Noncommercial 1.0.0](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.2/LICENSE). Исходники доступны для ознакомления и некоммерческого использования в рамках лицензии. Сторонние компоненты сохраняют собственные лицензии.
 Docker используется только при сборке/CI.
 
 ## English
 
-**V-Deck** controls one VPN from your Steam Library and the optional Decky Loader panel.
-Bring your own server configuration or valid provider subscription. V-Deck is not
-a VPN service or an official Amnezia application.
+**Connect to a VPN from your Steam Library and manage it in the Decky Loader panel.** Close V-Deck with **B** and keep playing. Press **•••** to check the same session in Decky or disconnect. Both interfaces share profiles and settings. The Library app works without Decky Loader.
 
-**[GitHub releases](https://github.com/GoldDGaro/V-Deck/releases)** ·
-[Changelog](CHANGELOG.md)
+**[Download Setup for SteamOS x86-64](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.2/V-Deck-v0.5.0-alpha.2-Setup.run)** · [Pre-release 0.5.0-alpha.2](https://github.com/GoldDGaro/V-Deck/releases/tag/v0.5.0-alpha.2) · [Screenshots](#скриншоты) · [Changelog](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.2/CHANGELOG.md) · [Source](https://github.com/GoldDGaro/V-Deck/tree/v0.5.0-alpha.2)
+
+The screenshots show the app and plugin on a test system with sample data and a simulated Decky host. Bring your own server configuration or provider subscription. V-Deck is an independent project unaffiliated with Amnezia.
 
 Supports AmneziaWG conf/native vpn, Amnezia Premium subscription import and country
 selection, WireGuard conf, OpenVPN ovpn and experimental Xray VLESS Reality TCP/RAW
@@ -121,7 +151,7 @@ Pre-add Premium location latency measurement is not supported.
 
 ### Unified setup for SteamOS x86-64
 
-Back up your profiles and disconnect the VPN. In Desktop Mode exit Steam and run
+Check the installer against [SHA256SUMS.txt](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.2/SHA256SUMS.txt). Back up your profiles and disconnect the VPN. In Desktop Mode exit Steam and run
 `sh ~/Downloads/V-Deck-v0.5.0-alpha.2-Setup.run` as the desktop user. Choose the Steam Library app,
 the Decky panel, or both. The graphical installer uses KDialog or Zenity and requests administrator access.
 For terminal installation use `--components library decky`. Omit either component to remove it.
@@ -135,9 +165,9 @@ Use `--remove` to remove the service and both interfaces while retaining profile
 
 ### Separate plugin ZIP for Decky-only operation
 
-Install the **V-Deck-vX.Y.Z.zip** release asset through Decky's Developer ZIP installer. Disconnect
+For a standalone plugin without the shared service, install the [plugin ZIP](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.2/V-Deck-v0.5.0-alpha.2.zip) through Decky's Developer ZIP installer. Use Setup for all updates to shared installations. Disconnect
 and keep your original profiles before updating. Source ZIPs are not installers.
-VPN clients are bundled; Docker is build-only and is not needed on Steam Deck.
+VPN clients are bundled. Docker is build-only and is not needed on Steam Deck.
 
 ### In-game updates for direct ZIP installations
 
@@ -155,9 +185,9 @@ This is a preview. Full protocol compatibility, long-session stability and compl
 DNS/IPv6 leak protection are not guaranteed. OpenVPN server-push-only routing/DNS
 and unsupported Xray transports are outside the current scope.
 
-No telemetry. Explicit IPv4 checks contact ipify/icanhazip over HTTPS; connection
+No telemetry. Explicit IPv4 checks contact ipify/icanhazip over HTTPS. Connection
 checks use control destinations. Premium credentials are sent to the provider for
 requested operations. Never publish subscriptions, keys, profiles or raw logs.
 
-Original code: **PolyForm Noncommercial 1.0.0**, source-available, not OSI open source.
-Bundled components retain their licenses; corresponding source accompanies the release.
+The original code is available under [PolyForm Noncommercial 1.0.0](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.2/LICENSE) for noncommercial use.
+Bundled components retain their licenses. Corresponding source accompanies the release.
