@@ -30,6 +30,7 @@ def build_bundle(target: Path, *, corrupt=False):
         "py_modules/vdeck/ipc.py": b"client",
         "py_modules/vdeck/ipc_files.py": b"import",
         "py_modules/vdeck/library.py": b"library",
+        "py_modules/vdeck/legacy_validation.py": b"validation",
         "py_modules/vdeck/steam_entry.py": b"shortcuts",
         "main.py": b"plugin",
         "dist/index.js": b"panel",
@@ -96,9 +97,9 @@ class SetupTests(unittest.TestCase):
             self.enabled = command == "enable"
         return True
 
-    def deploy(self, *selected):
+    def deploy(self, *selected, migrate=True):
         with zipfile.ZipFile(self.package) as bundle:
-            installer.deploy(bundle, self.uid, self.home, set(selected))
+            installer.deploy(bundle, self.uid, self.home, set(selected), migrate=migrate)
 
     def old_decky(self):
         self.panel.mkdir(parents=True)
@@ -165,6 +166,104 @@ class SetupTests(unittest.TestCase):
                 zenity = installer.gui_command(*dialog.call_args.args)
                 self.assertIn("--print-column=2", zenity)
                 self.assertEqual(zenity[-6::3], ["FALSE", "TRUE"])
+
+    def test_migration_retry_requires_consent_and_keeps_the_selection(self):
+        cmd = ["pkexec", "setup", "--components", "decky", "library"]
+        refused = Mock(returncode=installer.MIGRATION_REFUSED, stderr="private metadata")
+        with patch.object(installer.subprocess, "run") as run, patch.object(installer, "dialog") as dialog:
+            run.side_effect = [refused, Mock(returncode=0)]
+            self.assertTrue(installer.install(cmd, graphical=True, skip=False))
+            self.assertEqual([c.args[0] for c in run.call_args_list], [cmd, [*cmd, "--no-migrate"]])
+            dialog.assert_called_once()
+            self.assertNotIn("private metadata", dialog.call_args.args[1])
+            run.reset_mock()
+            run.side_effect = [refused]
+            dialog.side_effect = SystemExit(0)
+            with self.assertRaises(SystemExit):
+                installer.install(cmd, graphical=True, skip=False)
+            run.assert_called_once()
+
+    def test_migration_retry_never_masks_other_failures(self):
+        for code, graphical in [(1, True), (126, True), (installer.MIGRATION_REFUSED, False)]:
+            with (
+                patch.object(installer.subprocess, "run", return_value=Mock(returncode=code, stderr="")) as run,
+                patch.object(installer, "dialog") as dialog,
+                self.assertRaises(installer.SetupError),
+            ):
+                installer.install(["setup"], graphical=graphical, skip=False)
+            run.assert_called_once()
+            dialog.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux directory handles")
+    def test_desktop_uid_migration_requires_validation_before_replacement(self):
+        self.old_decky()
+        self.uid = os.getuid()
+        with patch.object(installer.os, "geteuid", return_value=self.uid + 1):
+            # Simulate an elevated reader of files owned by the desktop UID without chown.
+            self.assertTrue(installer.copy_profiles(self.settings, self.root / "copied", self.uid))
+            with self.assertRaises(installer.MigrationError):
+                installer.copy_profiles(self.settings, self.root / "foreign", self.uid + 2)
+        with (
+            patch.object(installer, "copy_profiles", return_value=True),
+            patch.object(installer, "validate_copy", side_effect=installer.MigrationError("invalid")) as validate,
+            self.assertRaises(installer.MigrationError),
+        ):
+            self.deploy("library", "decky")
+        validate.assert_called_once()
+        self.assertFalse(self.profiles.exists() or self.marker.exists())
+        self.assertIn(installer.DECKY, self.running)
+        self.assertEqual((self.panel / "main.py").read_text(), "old")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux directory handles")
+    def test_skip_unsafe_data_keeps_originals_and_never_resets_existing_install(self):
+        self.old_decky()
+        folder = self.settings / "configs"
+        folder.chmod(0o770)
+        with self.assertRaises(installer.MigrationError):
+            self.deploy("library", "decky")
+        self.assertFalse(self.marker.exists())
+        self.assertEqual((self.panel / "main.py").read_text(), "old")
+        self.deploy("library", "decky", migrate=False)
+        self.assertEqual(list(self.profiles.iterdir()), [])
+        self.assertEqual((folder / "profile/files/demo").read_text(), "fixture")
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o770)
+        (self.profiles / "retained").write_text("fixture")
+        with self.assertRaises(installer.SetupError):
+            self.deploy("library", migrate=False)
+        self.assertEqual((self.profiles / "retained").read_text(), "fixture")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux directory handles")
+    def test_skip_never_bypasses_active_network_or_fallback_runtime(self):
+        self.old_decky()
+        for location in (self.hb / "data/V-Deck", self.settings / "runtime", self.home / ".local/share/v-deck/runtime"):
+            location.mkdir(parents=True, exist_ok=True)
+            if ".local" in location.parts:
+                self.settings.rename(self.settings.with_name("retired"))
+            journal = location / "runtime.json"
+            journal.write_text('{"state":"CONNECTED"}')
+            with self.subTest(location=location), self.assertRaises(installer.SetupError):
+                self.deploy("library", "decky", migrate=False)
+            self.assertNotIn(("stop", installer.DECKY), self.actions)
+            self.assertFalse(self.marker.exists())
+            journal.unlink()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux directory handles")
+    def test_legacy_source_rejects_hardlinks_fifos_and_dangling_roots(self):
+        self.old_decky()
+        linked = self.settings / "configs/link"
+        os.link(self.settings / "state/state.json", linked)
+        with self.assertRaises(installer.MigrationError):
+            self.deploy("library")
+        linked.unlink()
+        os.mkfifo(linked)
+        with self.assertRaises(installer.MigrationError):
+            self.deploy("library")
+        (self.settings / "configs").rename(self.settings / "saved")
+        (self.settings / "configs").symlink_to(self.root / "missing")
+        with self.assertRaises(installer.MigrationError):
+            self.deploy("library")
+        self.assertFalse(self.profiles.exists())
+        self.assertIn(installer.DECKY, self.running)
 
     def test_never_interrupt_active_tunnel(self):
         self.deploy("library")

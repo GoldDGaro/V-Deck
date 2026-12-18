@@ -10,7 +10,6 @@ import json
 import os
 import platform
 import pwd
-import shutil
 import stat
 import subprocess
 import sys
@@ -33,10 +32,15 @@ RU = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.ge
 KDE = "/usr/bin/kdialog"
 ZENITY = "/usr/bin/zenity"
 MARK = "managed-client"
+MIGRATION_REFUSED = 42
 
 
 class SetupError(Exception):
     pass
+
+
+class MigrationError(SetupError):
+    """Only a refused legacy import may offer a fresh installation."""
 
 
 def tr(ru: str, en: str) -> str:
@@ -56,15 +60,15 @@ def read_info(path: Path) -> dict[str, Any]:
     return value
 
 
-def require_idle(settings: Path, runtime: Path) -> None:
-    state = read_info(settings / "state/state.json")
-    current = read_info(runtime / "runtime.json")
+def require_idle(settings: Path | None, runtime: Path | None) -> None:
+    state = read_info(settings / "state/state.json") if settings else {}
+    current = read_info(runtime / "runtime.json") if runtime else {}
     if (
         state.get("desired_state", "OFF") != "OFF"
         or state.get("active_connection_id")
         or current.get("state", "DISCONNECTED") != "DISCONNECTED"
         or any(current.get(key) for key in ("process", "interface", "owned_routes", "firewall_active", "ipv6_guard"))
-        or read_info(runtime / "dns-ownership.json")
+        or (runtime and read_info(runtime / "dns-ownership.json"))
     ):
         raise SetupError(
             tr(
@@ -95,6 +99,7 @@ def verify(bundle: zipfile.ZipFile) -> str:
         "py_modules/vdeck/ipc.py",
         "py_modules/vdeck/ipc_files.py",
         "py_modules/vdeck/library.py",
+        "py_modules/vdeck/legacy_validation.py",
         "main.py",
         "plugin.json",
         "dist/index.js",
@@ -150,42 +155,113 @@ def pinned(root: Path, *parts: str) -> Iterator[Path]:
         yield current
 
 
-def copy_profiles(source: Path, dest: Path) -> None:
-    """Only copy private files produced by the previous privileged backend."""
+def legacy_settings(stack: ExitStack, home: Path, hb: Path | None) -> Path | None:
+    """Check both runtime locations even if the user declined migration."""
+
+    def directory(root: Path, *parts: str) -> Path | None:
+        try:
+            return stack.enter_context(pinned(root, *parts))
+        except FileNotFoundError:
+            return None
+
+    settings = directory(hb, "settings", "V-Deck") if hb else None
+    data = directory(hb, "data", "V-Deck") if hb else None
+    if settings is None:
+        settings = directory(home, ".local", "share", "v-deck")
+    if settings and (settings / "state").is_symlink():
+        raise SetupError("Unsafe legacy VPN state")
+    require_idle(settings, data)
+    if settings:
+        require_idle(settings, directory(settings, "runtime"))
+    return settings
+
+
+def copy_profiles(source: Path, dest: Path, uid: int) -> bool:
+    """Snapshot into private staging. Return whether desktop-controlled data needs validation."""
     remaining = 128 * 1024 * 1024
+    entries = 8192
+    needs_validation = False
+
+    def check(info: os.stat_result) -> None:
+        nonlocal needs_validation
+        if info.st_uid not in (os.geteuid(), uid) or info.st_mode & 0o022:
+            raise MigrationError(
+                tr(
+                    "Проверьте владельца и права записи старых данных VPN.",
+                    "Check the owner and write permissions of the previous VPN data.",
+                )
+            )
+        if info.st_uid != os.geteuid():
+            needs_validation = True
+
+    def unchanged(before: os.stat_result, after: os.stat_result) -> None:
+        if not os.path.samestat(before, after) or before.st_ctime_ns != after.st_ctime_ns:
+            raise MigrationError("Legacy profiles changed during migration")
 
     def copy(directory: Path, output: Path, depth: int) -> None:
-        nonlocal remaining
+        nonlocal remaining, entries
+        original = directory.stat()
+        check(original)
         output.mkdir(mode=0o700)
         for child in directory.iterdir():
+            entries -= 1
             info = child.lstat()
-            if depth > 7 or info.st_uid != os.geteuid() or info.st_mode & 0o022 or child.is_symlink():
-                raise SetupError("Refusing unsafe legacy profile files")
+            if depth > 7 or entries < 0 or stat.S_ISLNK(info.st_mode):
+                raise MigrationError("Refusing unsafe legacy profile files")
+            check(info)
             target = output / child.name
             if stat.S_ISDIR(info.st_mode):
                 with pinned(directory, child.name) as sub:
+                    unchanged(info, sub.stat())
                     copy(sub, target, depth + 1)
             elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                 remaining -= info.st_size
                 if remaining < 0:
-                    raise SetupError("Legacy profiles exceed migration size limit")
-                with os.fdopen(os.open(child, os.O_RDONLY | os.O_NOFOLLOW), "rb") as src, target.open("xb") as dst:
-                    if not os.path.samestat(info, os.fstat(src.fileno())):
-                        raise SetupError("Legacy profile changed during migration")
+                    raise MigrationError("Legacy profiles exceed migration size limit")
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                with os.fdopen(os.open(child, flags), "rb") as src, target.open("xb") as dst:
+                    unchanged(info, os.fstat(src.fileno()))
                     os.fchmod(dst.fileno(), 0o600)
-                    shutil.copyfileobj(src, dst)
+                    left = info.st_size
+                    while left:
+                        chunk = src.read(min(left, 1024 * 1024))
+                        if not chunk:
+                            raise MigrationError("Legacy profile changed during migration")
+                        dst.write(chunk)
+                        left -= len(chunk)
+                    unchanged(info, os.fstat(src.fileno()))
             else:
-                raise SetupError("Unexpected legacy profile entry")
+                raise MigrationError("Unexpected legacy profile entry")
+        unchanged(original, directory.stat())
 
     dest.mkdir(mode=0o700)
     for key in ("configs", "state", "premium"):
-        if not (source / key).exists():
+        try:
+            info = (source / key).lstat()
+        except FileNotFoundError:
             continue
+        if not stat.S_ISDIR(info.st_mode):
+            raise MigrationError("Unsafe legacy profile directory")
         with pinned(source, key) as directory:
-            info = directory.stat()
-            if info.st_uid != os.geteuid() or info.st_mode & 0o022:
-                raise SetupError("Legacy profiles must be private")
+            unchanged(info, directory.stat())
             copy(directory, dest / key, 0)
+    return needs_validation
+
+
+def validate_copy(work: Path) -> None:
+    """Use the new app's parsers offline. Never import Python from the legacy store."""
+    result = subprocess.run(
+        [PYTHON, "-I", "-B", str(work / "app/launch.py"), "validate", str(work / "profiles")],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=45,
+        check=False,
+    )
+    if result.returncode:
+        raise MigrationError(
+            tr("Старые профили VPN не прошли проверку.", "The previous VPN profiles failed validation.")
+        )
 
 
 def systemctl(*args: str, check: bool = True) -> bool:
@@ -214,7 +290,7 @@ def replace(target: Path, staged: Path | None, backup: Path, undo: ExitStack) ->
         undo.callback(target.rename, staged)
 
 
-def deploy(bundle: zipfile.ZipFile, uid: int, home: Path, components: set[str]) -> None:
+def deploy(bundle: zipfile.ZipFile, uid: int, home: Path, components: set[str], *, migrate: bool = True) -> None:
     """Install in /var and /etc only. No Steam database writes as root."""
     version = verify(bundle)
     library, panel = "library" in components, "decky" in components
@@ -230,6 +306,13 @@ def deploy(bundle: zipfile.ZipFile, uid: int, home: Path, components: set[str]) 
         lock = stack.enter_context((base / "setup.lock").open("a"))
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         previous = read_info(marker)
+        if not migrate and (previous or not components):
+            raise SetupError(
+                tr(
+                    "Пропустить перенос можно только при первой установке.",
+                    "Only the first installation can skip legacy migration.",
+                )
+            )
         if previous and previous.get("uid") != uid:
             raise SetupError("V-Deck already belongs to another SteamOS user")
         if not previous and (app.exists() or UNIT.exists() or UNIT.is_symlink() or profiles.exists()):
@@ -284,8 +367,9 @@ def deploy(bundle: zipfile.ZipFile, uid: int, home: Path, components: set[str]) 
         (work / "marker").chmod(0o644)
 
         # Never stop an active tunnel in order to update an interface.
-        if (not previous or legacy_panel) and hb:
-            require_idle(hb / "settings/V-Deck", hb / "data/V-Deck")
+        if not previous or legacy_panel:
+            with ExitStack() as preflight_handles:
+                legacy_settings(preflight_handles, home, hb)
         decky_running = bool(panel_work and systemctl("is-active", "--quiet", DECKY, check=False))
         running = systemctl("is-active", "--quiet", CORE, check=False)
         if running and not previous:
@@ -298,21 +382,15 @@ def deploy(bundle: zipfile.ZipFile, uid: int, home: Path, components: set[str]) 
                 require_idle(profiles, profiles / "runtime")
                 systemctl("stop", CORE)
             with ExitStack() as undo:
-                if legacy_panel and hb:
-                    require_idle(hb / "settings/V-Deck", hb / "data/V-Deck")
+                legacy = legacy_settings(stack, home, hb) if not previous or legacy_panel else None
                 if previous:
                     require_idle(profiles, profiles / "runtime")
                 else:
-                    legacy = None
-                    if hb:
-                        require_idle(hb / "settings/V-Deck", hb / "data/V-Deck")
-                        if (hb / "settings/V-Deck").is_dir():
-                            legacy = stack.enter_context(pinned(hb, "settings", "V-Deck"))
-                    if not legacy and (home / ".local/share/v-deck").is_dir():
-                        legacy = stack.enter_context(pinned(home, ".local", "share", "v-deck"))
-                    if legacy:
-                        copy_profiles(legacy, work / "profiles")
-                        require_idle(work / "profiles", legacy / "runtime")
+                    if legacy and migrate:
+                        validate = copy_profiles(legacy, work / "profiles", uid)
+                        require_idle(work / "profiles", None)
+                        if validate:
+                            validate_copy(work)
                     else:
                         (work / "profiles").mkdir(mode=0o700)
                     replace(profiles, work / "profiles", work / "old-profiles", undo)
@@ -421,6 +499,37 @@ def preflight(library: bool) -> None:
                 raise SetupError(f"Missing library: {lib}") from exc
 
 
+def install(command: list[str], *, graphical: bool, skip: bool) -> bool:
+    """An explicit retry starts a new transaction, with the same component selection."""
+    while True:
+        result = subprocess.run(
+            [*command, *(["--no-migrate"] if skip else [])],
+            text=True,
+            stderr=subprocess.PIPE if graphical else None,
+            check=False,
+        )
+        if not result.returncode:
+            return skip
+        if result.returncode != MIGRATION_REFUSED or not graphical or skip:
+            message = tr("Установка прервана.", "Setup did not complete.")
+            raise SetupError(message + "\n" + (result.stderr or "").strip()[-650:])
+        dialog(
+            "--yesno",
+            tr(
+                "Не удалось безопасно перенести профили VPN из старого V-Deck. "
+                "Выбор другого аккаунта Steam не поможет.\n\n"
+                "Установить без переноса? Старые файлы останутся на месте. "
+                "Конфигурации или ключи подписок потребуется добавить заново. "
+                "Если у вас нет исходных файлов, выберите «Нет», чтобы отменить установку.",
+                "V-Deck could not safely import the old VPN profiles. Switching Steam accounts will not help.\n\n"
+                "Install without importing? Original files will stay in place. "
+                "You will need to add your configurations or subscription keys again. "
+                "Choose No to cancel if you do not have those files.",
+            ),
+        )
+        skip = True
+
+
 def run(args: argparse.Namespace, graphical: bool) -> str:
     executable = Path(sys.argv[0]).resolve()
     with zipfile.ZipFile(executable) as bundle:
@@ -436,12 +545,15 @@ def run(args: argparse.Namespace, graphical: bool) -> str:
             if uid <= 0 or uid != args.uid:
                 raise SetupError("Invalid desktop user")
             os.umask(0o022)
-            deploy(bundle, uid, Path(pwd.getpwuid(uid).pw_dir), set(args.components or []))
+            deploy(bundle, uid, Path(pwd.getpwuid(uid).pw_dir), set(args.components or []), migrate=not args.no_migrate)
             return ""
     if os.geteuid() == 0:
         raise SetupError(tr("Запустите от обычного пользователя без sudo.", "Run as the desktop user without sudo."))
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)
     previous = read_info(BASE / "installation.json")
+    skipped = False
+    if args.no_migrate and previous:
+        raise SetupError(tr("V-Deck уже установлен.", "V-Deck is already installed."))
     if args.remove:
         selected: set[str] = set()
     elif args.components:
@@ -463,7 +575,18 @@ def run(args: argparse.Namespace, graphical: bool) -> str:
         accounts = steam_accounts(home)
         if len(accounts) > 1 and not account and graphical:
             choices = [s for code in accounts for s in (code, f"Steam · {code}")]
-            account = dialog("--menu", tr("Выберите профиль Steam", "Choose Steam profile"), *choices)
+            account = dialog(
+                "--menu",
+                tr(
+                    "В какой аккаунт Steam добавить ярлык V-Deck?"
+                    if library
+                    else "Из какого аккаунта убрать ярлык V-Deck?",
+                    "Which Steam account should get the V-Deck shortcut?"
+                    if library
+                    else "Remove the shortcut from which Steam account?",
+                ),
+                *choices,
+            )
         if account is not None and account not in accounts:
             raise SetupError("Unknown Steam account")
     if args.sync and previous.get("uid") != os.getuid():
@@ -503,15 +626,17 @@ def run(args: argparse.Namespace, graphical: bool) -> str:
             command.extend(["--components", *sorted(selected)])
         else:
             command.append("--remove")
-        result = subprocess.run(command, text=True, stderr=subprocess.PIPE if graphical else None, check=False)
-        if result.returncode:
-            message = tr("Установка прервана.", "Setup did not complete.")
-            raise SetupError(message + "\n" + (result.stderr or "").strip()[-650:])
+        skipped = install(command, graphical=graphical, skip=args.no_migrate)
     success = (
         tr("V-Deck готов.", "V-Deck is ready.")
         if selected
         else tr("V-Deck удалён. Профили сохранены.", "V-Deck removed. Profiles retained.")
     )
+    if skipped:
+        success += "\n" + tr(
+            "Старые файлы сохранены. Добавьте VPN заново через «Добавить VPN».",
+            "Original files retained. Import your profiles again with Add VPN.",
+        )
     if update_steam:
         try:
             synced = sync_steam(home, library, account)
@@ -560,9 +685,16 @@ def main() -> int:
     mode.add_argument("--sync", action="store_true", help="Retry Steam registration without reinstalling")
     mode.add_argument("--check", action="store_true", help="Verify package only, no system changes")
     parser.add_argument("--account", help="Numeric Steam userdata folder")
+    parser.add_argument(
+        "--no-migrate",
+        action="store_true",
+        help="First install only. Keep legacy VPN files in place without importing them",
+    )
     parser.add_argument("--deploy", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--uid", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.no_migrate and (args.remove or args.sync or args.check):
+        parser.error("--no-migrate is available for first installation only")
     graphical = bool(
         not args.deploy
         and not args.check
@@ -572,6 +704,16 @@ def main() -> int:
     )
     try:
         message = run(args, graphical)
+    except MigrationError as exc:
+        print(str(exc), file=sys.stderr)
+        print(
+            tr(
+                "Старые файлы сохранены. Если есть копия конфигураций, можно повторить с --no-migrate.",
+                "Legacy files were retained. If you have your original profiles, you may retry with --no-migrate.",
+            ),
+            file=sys.stderr,
+        )
+        return MIGRATION_REFUSED
     except (SetupError, OSError, ValueError, subprocess.TimeoutExpired, zipfile.BadZipFile, KeyError) as exc:
         if graphical:
             dialog("--error", str(exc))

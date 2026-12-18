@@ -27,6 +27,7 @@ PROJECT_REQUIRED = {
     "V-Deck-source/V-Deck/py_modules/vdeck/ipc.py",
     "V-Deck-source/V-Deck/py_modules/vdeck/ipc_files.py",
     "V-Deck-source/V-Deck/py_modules/vdeck/library.py",
+    "V-Deck-source/V-Deck/py_modules/vdeck/legacy_validation.py",
     "V-Deck-source/V-Deck/py_modules/vdeck/library_view.py",
     "V-Deck-source/V-Deck/py_modules/vdeck/library_model.py",
     "V-Deck-source/V-Deck/py_modules/vdeck/steam_entry.py",

@@ -6,8 +6,11 @@ V-Deck treats every imported configuration as hostile. Import validation must no
 
 The unified installer runs the network service as root and the Steam and Decky clients as the selected desktop user.
 A direct legacy Decky ZIP still requires the root flag. The unified installer keeps binaries and profiles under
-/var/lib/v-deck, with private credentials separate from application files. It imports private root-owned profile trees
-once and leaves original user data in place. Uninstall retains those profiles.
+/var/lib/v-deck, with private credentials separate from application files. The first setup accepts legacy profile files
+owned by root or by the desktop UID confirmed through the elevation step. It refuses group or world write access,
+links and special files. Data controlled by the desktop UID is revalidated offline from a private staging copy before
+the service can use it. Legacy files stay in place. An explicit fresh installation skips import, while the same
+checks for an active tunnel still apply. Uninstall retains the installed profiles.
 
 Local clients send requests over a Unix socket. Linux peer credentials restrict access to the installing desktop UID
 and root. Any process with that UID can request VPN operations. The service accepts explicit operations only, reads
