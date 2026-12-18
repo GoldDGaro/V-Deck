@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import http.client
 import json
@@ -41,7 +42,8 @@ MAX_METADATA = 3 * 1024 * 1024
 MAX_INSTALLER = 64 * 1024 * 1024
 MAX_EXTRACTED = 192 * 1024 * 1024
 CHUNK = 128 * 1024
-RESERVE = 16 * 1024 * 1024
+MIB = 1024 * 1024
+RESERVE = 16 * MIB
 REQUIRED = {
     "V-Deck/plugin.json",
     "V-Deck/package.json",
@@ -267,9 +269,48 @@ def clear_staged_updates(runtime: Path, logger: logging.Logger) -> None:
         logger.warning("Could not clear the update cache")
 
 
-def _require_space(directory: Path, size: int) -> None:
-    if shutil.disk_usage(directory).free < size + RESERVE:
-        raise VDeckError("UPDATE_STORAGE", "Not enough free space for the update")
+class _StorageError(VDeckError):
+    """Only share storage labels and measurements, never OS messages or local paths."""
+
+    def __init__(self, code: str, message: str, area: str, **measurements: int):
+        super().__init__(code, message)
+        self.area = area
+        self.measurements = measurements
+
+    def response(self, **extra: Any) -> dict[str, Any]:
+        return super().response(storage_area=self.area, **self.measurements, **extra)
+
+
+def _area(managed: bool, *, plugin: bool = False) -> str:
+    if managed:
+        return "managed"
+    return "decky_plugin" if plugin else "decky_cache"
+
+
+def _storage_failure(exc: OSError, area: str) -> _StorageError:
+    if exc.errno in {errno.ENOSPC, errno.EDQUOT}:
+        return _StorageError("UPDATE_STORAGE", "Update storage or quota exhausted", area)
+    if isinstance(exc, PermissionError) or exc.errno in {errno.EACCES, errno.EPERM, errno.EROFS}:
+        return _StorageError("UPDATE_PERMISSIONS", "Update storage access denied", area)
+    return _StorageError("UPDATE_IO", "Update storage I/O failed", area)
+
+
+def _require_space(directory: Path, size: int, area: str) -> None:
+    try:
+        available = shutil.disk_usage(directory).free
+    except OSError as exc:
+        raise _storage_failure(exc, area) from exc
+    required = size + RESERVE
+    if available < required:
+        # Compare bytes first. Measurements describe the filesystem at this
+        # stage, which may already contain the downloaded installer.
+        raise _StorageError(
+            "UPDATE_STORAGE",
+            "Not enough free space for the update",
+            area,
+            needed_mib=(required + MIB - 1) // MIB,
+            free_mib=max(0, available // MIB),
+        )
 
 
 def verify_staged(release: Release, runtime: Path, plugin: Path) -> Path:
@@ -278,7 +319,7 @@ def verify_staged(release: Release, runtime: Path, plugin: Path) -> Path:
     target = release.cache_path(runtime)
     try:
         if not _private_directory(directory):
-            raise _invalid()
+            raise _StorageError("UPDATE_PERMISSIONS", "Update directory must be private", _area(release.managed))
         info = target.lstat()
         if (
             not stat.S_ISREG(info.st_mode)
@@ -294,12 +335,14 @@ def verify_staged(release: Release, runtime: Path, plugin: Path) -> Path:
         if digest.hexdigest() != release.sha256:
             raise _invalid()
         verify_signature(target, target.with_suffix(target.suffix + ".sig"))
-        _require_space(plugin, _verify_archive(target, release.version, release.managed))
+        _require_space(
+            plugin, _verify_archive(target, release.version, release.managed), _area(release.managed, plugin=True)
+        )
         return target.absolute()
     except (FileNotFoundError, ValueError, TypeError, RecursionError, zipfile.BadZipFile, zlib.error) as exc:
         raise _invalid() from exc
     except OSError as exc:
-        raise VDeckError("UPDATE_STORAGE", "Cannot read the update") from exc
+        raise _storage_failure(exc, _area(release.managed)) from exc
 
 
 def _stage(
@@ -311,9 +354,13 @@ def _stage(
     progress: Callable[[int], None] | None,
 ) -> Path:
     directory = runtime / "updates"
-    directory.mkdir(mode=0o700, exist_ok=True)
+    area = _area(release.managed)
+    try:
+        directory.mkdir(mode=0o700, exist_ok=True)
+    except (FileExistsError, NotADirectoryError) as exc:
+        raise _StorageError("UPDATE_PERMISSIONS", "Unsafe update directory", area) from exc
     if not _private_directory(directory):
-        raise VDeckError("UPDATE_STORAGE", "Update directory must be private")
+        raise _StorageError("UPDATE_PERMISSIONS", "Update directory must be private", area)
     target = release.cache_path(runtime)
     if target.exists():
         try:
@@ -322,7 +369,7 @@ def _stage(
             if exc.code not in {"UPDATE_INVALID", "UPDATE_SIGNATURE"}:
                 raise
     last_progress = 0.0
-    _require_space(directory, release.size)
+    _require_space(directory, release.size, area)
     digest = hashlib.sha256()
     with tempfile.NamedTemporaryFile(prefix=".vdeck-", suffix=".part", dir=directory, delete=False) as stream:
         temp = Path(stream.name)
@@ -346,7 +393,9 @@ def _stage(
                 sig.write(signature)
                 sig.flush()
                 verify_signature(temp, Path(sig.name))
-            _require_space(plugin, _verify_archive(temp, release.version, release.managed))
+            _require_space(
+                plugin, _verify_archive(temp, release.version, release.managed), _area(release.managed, plugin=True)
+            )
             if cancelled.is_set():
                 raise VDeckError("UPDATE_NETWORK", "Update cancelled")
             atomic_write_bytes(signature_path, signature)
@@ -385,7 +434,7 @@ def _fetch(
     except (ValueError, TypeError, RecursionError, zipfile.BadZipFile, zlib.error) as exc:
         raise _invalid() from exc
     except OSError as exc:
-        raise VDeckError("UPDATE_STORAGE", "Cannot stage the update") from exc
+        raise _storage_failure(exc, _area(managed)) from exc
 
 
 async def fetch_update(
@@ -538,6 +587,6 @@ class UpdateSession:
         try:
             atomic_write_json(self.runtime / "pending-update.json", {"from": __version__, "target": self.ready.version})
         except OSError as exc:
-            raise VDeckError("UPDATE_STORAGE", "Cannot record update") from exc
+            raise _storage_failure(exc, _area(self.managed)) from exc
         # Decky reads the literal path including spaces after the file:// prefix.
         return ok(**self.ready.fields(), uri=f"file://{staged}")

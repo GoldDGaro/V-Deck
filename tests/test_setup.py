@@ -33,7 +33,7 @@ LAUNCH_FILES = {
 }
 
 
-def build_bundle(target: Path, *, corrupt=None, omit=None, version="0.5.0-alpha.1"):
+def build_bundle(target: Path, *, corrupt=None, omit=None, version="0.5.0-alpha.1", references=()):
     data = {
         **LAUNCH_FILES,
         "launch.py": b"entry",
@@ -58,6 +58,8 @@ def build_bundle(target: Path, *, corrupt=None, omit=None, version="0.5.0-alpha.
     if omit:
         del data[omit]
     hashes = {f"V-Deck/{name}": hashlib.sha256(content).hexdigest() for name, content in data.items()}
+    for rel in references:
+        data[rel] = installer.REFERENCE + hashes[f"V-Deck/{rel}"].encode("ascii")
     if corrupt:
         data[corrupt] = b"changed"
     with zipfile.ZipFile(target, "w") as bundle:
@@ -205,6 +207,85 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(any(installer.DECKY in action for action in self.actions))
         self.assertEqual((profile.read_text(), profile.stat().st_ino), ("preserve", original))
         self.assertIn(installer.CORE, self.running)
+
+    def test_compact_update_reuses_identical_launch_assets_and_rollback_preserves_old_tree(self):
+        self.deploy("library")
+        path = self.app / "assets/launch/prism.zip"
+        before = path.stat()
+        build_bundle(self.package, version="0.5.0-alpha.2", references=["assets/launch/prism.zip"])
+        self.fail = installer.CORE
+        with self.assertRaisesRegex(installer.SetupError, "test start failure"):
+            self.upgrade()
+        self.assertEqual(path.stat().st_ino, before.st_ino)
+        self.assertEqual(path.stat().st_nlink, 1)
+        self.assertEqual(path.read_bytes(), b"prism")
+        self.assertEqual(json.loads(self.marker.read_text())["version"], "0.5.0-alpha.1")
+        self.upgrade()
+        self.assertEqual(path.stat().st_ino, before.st_ino)
+        self.assertEqual(path.stat().st_mode, before.st_mode)
+        self.assertEqual(path.stat().st_nlink, 1)
+        self.assertEqual(path.read_bytes(), b"prism")
+
+    def test_compact_update_refuses_damaged_linked_or_untrusted_file_before_stopping_service(self):
+        self.deploy("library")
+        asset = "assets/launch/prism.zip"
+        path = self.app / asset
+        original = path.read_bytes()
+        external = self.root / "outside"
+        external.write_bytes(original)
+        external.chmod(0o644)
+        build_bundle(self.package, version="0.5.0-alpha.2", references=[asset])
+        for fault in ("contents", "missing", "symlink", "hardlink", "mode", "parent"):
+            with self.subTest(fault=fault):
+                self.actions.clear()
+                path.unlink()
+                if fault == "symlink":
+                    path.symlink_to(external)
+                elif fault == "hardlink":
+                    os.link(external, path)
+                elif fault != "missing":
+                    path.write_bytes(b"wrong" if fault == "contents" else original)
+                    path.chmod(0o666 if fault == "mode" else 0o644)
+                if fault == "parent":
+                    path.parent.chmod(0o777)
+                with self.assertRaisesRegex(installer.SetupError, "Full-Setup"):
+                    self.upgrade()
+                self.assertNotIn(("stop", installer.CORE), self.actions)
+                self.assertEqual(external.read_bytes(), original)
+                self.assertEqual(json.loads(self.marker.read_text())["version"], "0.5.0-alpha.1")
+                path.parent.chmod(0o755)
+                path.unlink(missing_ok=True)
+                path.write_bytes(original)
+        # The full installer can repair a broken asset without in-place writes.
+        path.write_bytes(b"tampered")
+        build_bundle(self.package, version="0.5.0-alpha.2")
+        self.deploy("library")
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_compact_references_are_allowlisted_and_never_written_as_payloads(self):
+        for rel in ("main.py", "bin/v-deck", "v-deck.service"):
+            with self.subTest(rel=rel):
+                build_bundle(self.package, references=[rel])
+                with self.assertRaisesRegex(installer.SetupError, "Invalid package entry"):
+                    self.deploy("library")
+        build_bundle(self.package, references=["assets/launch/prism.zip"])
+        with self.assertRaisesRegex(installer.SetupError, "Full-Setup"):
+            self.deploy("library")
+        self.assertFalse(self.base.exists())
+        with zipfile.ZipFile(self.package) as bundle, self.assertRaisesRegex(installer.SetupError, "Full-Setup"):
+            installer.unpack(bundle, self.root / "unpacked", panel=False)
+        self.assertFalse((self.root / "unpacked/assets/launch/prism.zip").exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "pinned Decky paths use procfs")
+    def test_compact_panel_only_upgrade_does_not_require_library_assets(self):
+        self.panel.parent.mkdir(parents=True)
+        self.deploy("decky")
+        self.assertFalse((self.app / "assets/launch").exists())
+        build_bundle(self.package, version="0.5.0-alpha.2", references=["assets/launch/prism.zip"])
+        self.upgrade()
+        self.assertEqual(json.loads(self.marker.read_text())["library"], False)
+        self.assertFalse((self.app / "assets/launch").exists())
+        self.assertTrue((self.panel / "managed-client").exists())
 
     def test_apply_update_never_installs_unmanaged_or_stale_packages(self):
         build_bundle(self.package, version="0.5.0-alpha.2")

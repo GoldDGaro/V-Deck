@@ -400,6 +400,53 @@ class LibraryTests(unittest.TestCase):
         self.press("back")
         self.assertTrue(app.closing)
 
+    def test_update_reports_system_space_at_failed_step_and_allows_retry(self) -> None:
+        app = self.app
+        self.updates()
+        self.press("accept")
+        app.apply(Request("check_update"), RELEASE)
+        self.press("accept")
+        self.assertTrue(app.update_progress(dict(RELEASE, received=RELEASE["size"])))
+        error = dict(
+            success=False,
+            code="UPDATE_STORAGE",
+            storage_area="managed",
+            needed_mib=84,
+            free_mib=68,
+            message="/private/path",
+        )
+        app.apply(Request("download_update", TARGET), error)
+        self.assertTrue(app.warning)
+        self.assertIn("системном разделе /var", app.notice)
+        self.assertIn("Игры хранятся отдельно", app.notice)
+        self.assertIn("Нужно 84 МиБ, свободно 68 МиБ.", app.notice)
+        self.assertNotIn("/private/path", app.notice)
+        self.assertEqual(app.selected.key, "download_update")
+        self.press("accept")
+        self.assertFalse(app.notice)
+        app.apply(Request("download_update", TARGET), RELEASE)
+        self.press("accept", "down", "accept")
+        app.language = "en"
+        app.apply(Request("prepare_update", (*TARGET, "", "")), {**error, "free_mib": 0})
+        self.assertIn("system partition /var", app.notice)
+        self.assertIn("Requires 84 MiB, 0 MiB free.", app.notice)
+        self.assertEqual(app.update_step, "ready")
+
+    def test_storage_notices_do_not_guess_counts_or_expose_rpc_details(self) -> None:
+        app = self.app
+        self.updates()
+        for free in (True, -1, 3.5, "44", 100, None):
+            reply = dict(success=False, code="UPDATE_STORAGE", needed_mib=84, free_mib=free)
+            app.apply(Request("check_update"), reply)
+            self.assertIn("системном разделе /var", app.notice)
+            self.assertNotIn("МиБ", app.notice)
+        for code, phrase in (("UPDATE_PERMISSIONS", "права доступа"), ("UPDATE_IO", "чтения или записи")):
+            reply = dict(success=False, code=code, message="/private/path", needed_mib=84, free_mib=50)
+            app.apply(Request("check_update"), reply)
+            self.assertIn(phrase, app.notice)
+            self.assertNotIn("/private/path", app.notice)
+            self.assertNotIn("МиБ", app.notice)
+
     def test_install_requires_explicit_consent_for_the_same_vpn_session(self) -> None:
         app = self.app
         app.apply(SNAPSHOT, snapshot("CONNECTED", started_at="first"))

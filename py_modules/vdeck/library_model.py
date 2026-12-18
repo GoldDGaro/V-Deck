@@ -130,12 +130,26 @@ class Library:
         self.notice = text
         self.warning = warning
 
-    def reason(self, code: str) -> str:
+    def reason(self, code: str, details: Data | None = None) -> str:
         t = self.tr
         if code == "CORE_UNAVAILABLE":
             return t("Нет связи со службой V-Deck. Повторите позже.", "Cannot reach V-Deck service. Try again later.")
         if code.startswith(("CONFIG_", "AMNEZIA_", "XRAY_CONFIG", "IMPORT_")):
             return t("Проверьте формат и доступность файла VPN.", "Check the format and location of the VPN file.")
+        if code == "UPDATE_STORAGE":
+            # The Library app is always installed by the shared Setup.
+            warning = t(
+                "Мало места в системном разделе /var. Игры хранятся отдельно.",
+                "Low space on system partition /var. Games use separate storage.",
+            )
+            if details:
+                needed, free = details.get("needed_mib"), details.get("free_mib")
+                if type(needed) is int and type(free) is int and 0 <= free < needed <= 9999:
+                    warning += t(
+                        f" Нужно {needed} МиБ, свободно {free} МиБ.",
+                        f" Requires {needed} MiB, {free} MiB free.",
+                    )
+            return warning
         if code.startswith("UPDATE_"):
             return {
                 "UPDATE_NETWORK": t("Проверьте доступ к GitHub.", "Check access to GitHub."),
@@ -144,7 +158,14 @@ class Library:
                 "UPDATE_INVALID": t("Файл не прошёл проверку.", "Package verification failed."),
                 "UPDATE_CHANGED": t("Проверьте обновления ещё раз.", "Check for updates again."),
                 "UPDATE_SESSION_CHANGED": t("Сеанс VPN изменился. Повторите.", "VPN session changed. Try again."),
-                "UPDATE_STORAGE": t("Проверьте свободное место.", "Check free disk space."),
+                "UPDATE_PERMISSIONS": t(
+                    "Запись в папку обновлений недоступна. Проверьте права доступа.",
+                    "Cannot write to the update folder. Check folder permissions.",
+                ),
+                "UPDATE_IO": t(
+                    "Ошибка чтения или записи обновления. Повторите попытку.",
+                    "Could not read or write the update. Try again.",
+                ),
                 "UPDATE_BUSY": t("Обновление уже выполняется.", "Update already in progress."),
                 "UPDATE_CANCELLED": t("Загрузка отменена.", "Download cancelled."),
                 "UPDATE_DISCONNECT_FAILED": t("Не удалось отключить VPN.", "Could not disconnect VPN."),
@@ -730,7 +751,7 @@ class Library:
                 self.index = 0
                 return
             if method != "get_update_status" or self.update_step != "installing":
-                self.message(self.reason(code), warning=code != "UPDATE_CANCELLED")
+                self.message(self.reason(code, reply), warning=code != "UPDATE_CANCELLED")
             return
         if method == "cancel_update":
             self.request("get_update_status")

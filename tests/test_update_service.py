@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import tempfile
@@ -205,6 +206,8 @@ class UpdateServiceTests(unittest.IsolatedAsyncioTestCase):
         with patch("vdeck.updates.shutil.disk_usage", return_value=Mock(free=0)):
             failed = await self.service.prepare_update(*self.expected, *self.session)
             self.assertEqual(failed["code"], "UPDATE_STORAGE")
+            self.assertEqual(failed["storage_area"], "decky_plugin")
+            self.assertEqual((failed["needed_mib"], failed["free_mib"]), (17, 0))
         self.target.write_bytes(b"x" * len(self.data))
         failed = await self.service.prepare_update(*self.expected, *self.session)
         self.assertEqual(failed["code"], "UPDATE_INVALID")
@@ -215,6 +218,50 @@ class UpdateServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.marker.exists())
         # A fresh download replaces the corrupt cached file without touching VPN.
         await self.download()
+        self.backend.stop.assert_not_awaited()
+
+    async def test_managed_low_space_response_identifies_service_storage(self):
+        self.service.managed = True
+        item = release(data=self.data)
+        for asset in item["assets"]:
+            asset["name"] = asset["name"].replace(".zip", "-Setup.run")
+        metadata = json.dumps([item]).encode()
+        self.opener.open.side_effect = [Response(metadata), Response(metadata)]
+        self.assertTrue((await self.service.check_update())["success"])
+        with patch("vdeck.updates.shutil.disk_usage", return_value=Mock(free=2 * updates.MIB)):
+            result = await self.service.download_update(*self.expected)
+        self.assertEqual(result["code"], "UPDATE_STORAGE")
+        self.assertEqual(result["storage_area"], "managed")
+        self.assertEqual((result["needed_mib"], result["free_mib"]), (17, 2))
+        self.assertNotIn(str(self.root), json.dumps(result))
+        self.assertEqual(self.opener.open.call_count, 2)
+
+    async def test_cached_read_failure_never_disconnects_vpn_or_discloses_host_paths(self):
+        self.connect()
+        await self.download()
+        with patch.object(updates, "_verify_archive", side_effect=OSError(errno.EIO, "I/O", str(self.target))):
+            failed = await self.service.prepare_update(*self.expected, *self.session)
+        self.assertEqual(failed["code"], "UPDATE_IO")
+        self.assertEqual(failed["storage_area"], "decky_cache")
+        self.assertNotIn(str(self.root), json.dumps(failed))
+        self.backend.stop.assert_not_awaited()
+        self.opener.open.assert_not_called()
+        self.assertTrue(self.target.exists())
+        self.target.parent.chmod(0o750)
+        failed = await self.service.prepare_update(*self.expected, *self.session)
+        self.assertEqual(failed["code"], "UPDATE_PERMISSIONS")
+        self.assertEqual(failed["storage_area"], "decky_cache")
+        self.backend.stop.assert_not_awaited()
+
+    async def test_pending_marker_write_error_has_its_own_storage_area(self):
+        await self.download()
+        with patch.object(updates, "atomic_write_json", side_effect=OSError(errno.EROFS, "private detail")):
+            result = await self.service.prepare_update(*self.expected)
+        self.assertEqual(result["code"], "UPDATE_PERMISSIONS")
+        self.assertEqual(result["storage_area"], "decky_cache")
+        self.assertNotIn("private detail", json.dumps(result))
+        self.assertFalse(self.marker.exists())
+        self.assertTrue(self.target.exists())
         self.backend.stop.assert_not_awaited()
 
     async def test_stale_session_or_network_change_while_verifying_cannot_stop_vpn(self):

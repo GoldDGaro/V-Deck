@@ -10,6 +10,7 @@ import json
 import os
 import platform
 import pwd
+import re
 import stat
 import subprocess
 import sys
@@ -34,6 +35,20 @@ KDE = "/usr/bin/kdialog"
 ZENITY = "/usr/bin/zenity"
 MARK = "managed-client"
 MIGRATION_REFUSED = 42
+
+# The small package only reuses fixed stock files in the root-owned installation.
+# Neither a path from a client nor a file from the Decky panel is a link source.
+REUSABLE = {
+    "bin/amneziawg-go",
+    "bin/awg",
+    "bin/openvpn",
+    "bin/wg",
+    "bin/wireguard-go",
+    "bin/xray",
+    "assets/launch/prism.zip",
+    "assets/launch/eclipse.zip",
+}
+REFERENCE = b"V-Deck-Installed-SHA256-v1 "
 
 
 class SetupError(Exception):
@@ -81,6 +96,59 @@ def require_idle(settings: Path | None, runtime: Path | None) -> None:
         )
 
 
+def _reference(bundle: zipfile.ZipFile, name: str, digest: str) -> bool:
+    return (
+        name.removeprefix("V-Deck/") in REUSABLE
+        and bundle.getinfo(name).file_size == len(REFERENCE) + 64
+        and bundle.read(name) == REFERENCE + digest.encode("ascii")
+    )
+
+
+def _compact(bundle: zipfile.ZipFile) -> bool:
+    return any(_reference(bundle, name, digest) for name, digest in json.loads(bundle.read("files.json")).items())
+
+
+def _full_required() -> SetupError:
+    return SetupError(
+        tr(
+            "Для ручной установки или восстановления скачайте Full-Setup.run со страницы релиза V-Deck.",
+            "For manual installation or repair, download Full-Setup.run from the V-Deck release page.",
+        )
+    )
+
+
+def _link_installed(rel: str, digest: str, destination: Path) -> None:
+    """Called under setup.lock. A shared inode must never be written or chmodded."""
+    if rel not in REUSABLE:
+        raise _full_required()
+    parent = BASE / "app"
+    for part in ("", *Path(rel).parts[:-1]):
+        parent /= part
+        info = parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise _full_required()
+    source = parent / Path(rel).name
+    mode = 0o755 if rel.startswith("bin/") else 0o644
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != mode
+            or info.st_nlink != 1
+        ):
+            raise _full_required()
+        actual = hashlib.sha256()
+        while chunk := stream.read(256 * 1024):
+            actual.update(chunk)
+        if actual.hexdigest() != digest:
+            raise _full_required()
+        os.link(source, destination, follow_symlinks=False)
+        if not os.path.samestat(info, destination.lstat()):
+            destination.unlink()
+            raise _full_required()
+
+
 def verify(bundle: zipfile.ZipFile) -> str:
     digests = json.loads(bundle.read("files.json"))
     expected = set(digests) | {
@@ -98,7 +166,9 @@ def verify(bundle: zipfile.ZipFile) -> str:
             or "\\" in name
             or name != str(Path(name))
             or ".." in Path(name).parts
-            or hashlib.sha256(bundle.read(name)).hexdigest() != digest
+            or not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or (not _reference(bundle, name, digest) and hashlib.sha256(bundle.read(name)).hexdigest() != digest)
         ):
             raise SetupError(f"Invalid package entry: {name}")
     for name in (
@@ -134,10 +204,10 @@ def verify(bundle: zipfile.ZipFile) -> str:
     return str(json.loads(bundle.read("V-Deck/package.json"))["version"])
 
 
-def unpack(bundle: zipfile.ZipFile, target: Path, *, panel: bool, library: bool = True) -> None:
+def unpack(bundle: zipfile.ZipFile, target: Path, *, panel: bool, library: bool = True, reuse: bool = False) -> None:
     target.mkdir(mode=0o755)
     target.chmod(0o755)
-    for name in json.loads(bundle.read("files.json")):
+    for name, digest in json.loads(bundle.read("files.json")).items():
         rel = name.removeprefix("V-Deck/")
         if panel and not (
             rel in {"main.py", "plugin.json", "package.json", "LICENSE", "THIRD_PARTY_NOTICES.md"}
@@ -150,6 +220,18 @@ def unpack(bundle: zipfile.ZipFile, target: Path, *, panel: bool, library: bool 
             continue
         dest = target / rel
         dest.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        if not panel and rel in REUSABLE:
+            reference = _reference(bundle, name, digest)
+            if reuse:
+                try:
+                    _link_installed(rel, digest, dest)
+                    continue
+                except (OSError, SetupError) as exc:
+                    if reference:
+                        raise _full_required() from exc
+                    # Full Setup can repair a missing or damaged local file.
+            if reference:
+                raise _full_required()
         data = bundle.read(name)
         if panel and rel == "plugin.json":
             manifest = json.loads(data)
@@ -355,6 +437,8 @@ def deploy(
 ) -> None:
     """Install in /var and /etc only. No Steam database writes as root."""
     version = verify(bundle)
+    if not upgrade and _compact(bundle):
+        raise _full_required()
     base = BASE
     if not upgrade:
         base.mkdir(mode=0o755, exist_ok=True)
@@ -439,7 +523,7 @@ def deploy(
             if info.st_uid != os.geteuid() or info.st_mode & 0o077:
                 raise SetupError("Unsafe Decky staging directory")
         if components:
-            unpack(bundle, work / "app", panel=False, library=library)
+            unpack(bundle, work / "app", panel=False, library=library, reuse=bool(previous))
             unit = (work / "app/v-deck.service").read_text().replace("@UID@", str(uid))
             (system / "unit").write_text(unit)
             (system / "unit").chmod(0o644)
@@ -633,8 +717,12 @@ def run(args: argparse.Namespace, graphical: bool) -> str:
             deploy(bundle, upgrade=(args.apply_update[0], args.apply_update[1]))
             return ""
         version = verify(bundle)
+        compact = _compact(bundle)
         if args.check:
-            return f"Verified V-Deck {version}"
+            kind = " (compact update, installed files verified during upgrade)" if compact else ""
+            return f"Verified V-Deck {version}{kind}"
+        if compact:
+            raise _full_required()
         if args.deploy:
             if not args.components and not args.remove:
                 raise SetupError("Choose components or request removal explicitly")

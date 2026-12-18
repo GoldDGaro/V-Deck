@@ -102,8 +102,11 @@ def build_install(path: Path) -> None:
             _write_file(archive, source, name, mode)
 
 
-def build_setup(path: Path, install: Path) -> None:
-    """Emit a shell-launchable Python zipapp for the standard SteamOS host."""
+def build_setup(path: Path, install: Path, *, compact: bool = False) -> None:
+    """Build a full installer or an update referring to unchanged installed files."""
+    baseline: dict[str, str] = {}
+    if compact:
+        baseline = json.loads((PROJECT / "backend/setup-baseline.json").read_text(encoding="utf-8"))["sha256"]
     path.write_bytes(b'#!/bin/sh\nexec /usr/bin/python3 -I -B "$0" "$@"\nexit 1\n')
     with zipfile.ZipFile(install) as payload, zipfile.ZipFile(path, "a") as archive:
         hashes = {}
@@ -112,9 +115,13 @@ def build_setup(path: Path, install: Path) -> None:
             info = zipfile.ZipInfo(name, EPOCH)
             info.create_system = 3
             info.external_attr = (stat.S_IFREG | 0o644) << 16
-            archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
             if name.startswith("V-Deck/"):
                 hashes[name] = hashlib.sha256(data).hexdigest()
+                # files.json always authenticates the actual final bytes. Anything
+                # that has changed since the oldest supported core travels in full.
+                if hashes[name] == baseline.get(name.removeprefix("V-Deck/")):
+                    data = b"V-Deck-Installed-SHA256-v1 " + hashes[name].encode("ascii")
+            archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
 
         add("__main__.py", (PROJECT / "setup/installer.py").read_bytes())
         add("vdeck/__init__.py", b"")
@@ -178,11 +185,14 @@ def main() -> int:
     source = arguments.output_dir / f"V-Deck-v{version}-source.zip"
     setup = arguments.output_dir / f"V-Deck-v{version}-Setup.run"
     build_install(install)
-    build_setup(setup, install)
+    full_setup = arguments.output_dir / f"V-Deck-v{version}-Full-Setup.run"
+    build_setup(setup, install, compact=True)
+    build_setup(full_setup, install)
     build_source(source, arguments.research_dir)
     sums = arguments.output_dir / "SHA256SUMS.txt"
     sums.write_text(
-        f"{_sha256(install)}  {install.name}\n{_sha256(source)}  {source.name}\n{_sha256(setup)}  {setup.name}\n",
+        f"{_sha256(install)}  {install.name}\n{_sha256(source)}  {source.name}\n{_sha256(setup)}  {setup.name}\n"
+        f"{_sha256(full_setup)}  {full_setup.name}\n",
         encoding="utf-8",
         newline="\n",
     )
@@ -192,6 +202,8 @@ def main() -> int:
         "source": source.name,
         "setup": setup.name,
         "setup_sha256": _sha256(setup),
+        "full_setup": full_setup.name,
+        "full_setup_sha256": _sha256(full_setup),
         "install_sha256": _sha256(install),
         "source_sha256": _sha256(source),
         "source_date_epoch": os.environ.get("SOURCE_DATE_EPOCH", "2026-08-31T00:00:00Z"),

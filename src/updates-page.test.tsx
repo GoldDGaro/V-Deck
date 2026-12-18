@@ -207,6 +207,8 @@ describe("GitHub updates through the shared service", () => {
   it.each([
     ["UPDATE_SIGNATURE", "signature"],
     ["UPDATE_INSTALL_FAILED", "start the installer"],
+    ["UPDATE_PERMISSIONS", "permissions"],
+    ["UPDATE_IO", "read or write"],
   ])("handles %s without exposing service details", async (code, detail) => {
     rpc.getUpdateStatus.mockResolvedValueOnce(release);
     rpc.prepareUpdate.mockResolvedValueOnce({
@@ -219,6 +221,49 @@ describe("GitHub updates through the shared service", () => {
     expect((await screen.findByRole("alert")).textContent).toContain(detail);
     expect(document.body.textContent).not.toContain("private failure");
     expect(decky.requestInstall).not.toHaveBeenCalled();
+  });
+
+  it("explains system space at 100% and allows retrying the managed download", async () => {
+    const finish = pause(rpc.downloadUpdate);
+    open({ managed: true, language: "ru" });
+    click("Проверить обновления");
+    fireEvent.click(await waitButton("Скачать 0.4.1"));
+    const progress = decky.addEventListener.mock.calls[0]?.[1];
+    act(() => progress({ ...release, received: release.size }));
+    await finish({
+      success: false,
+      code: "UPDATE_STORAGE",
+      message: "/private/path",
+      storage_area: "managed",
+      needed_mib: 84,
+      free_mib: 68,
+    });
+    const warning = (await screen.findByRole("alert")).textContent;
+    expect(warning).toContain("системном разделе /var");
+    expect(warning).toContain("Игры хранятся отдельно");
+    expect(warning).toContain("Нужно 84 МиБ, свободно 68 МиБ.");
+    expect(warning).not.toContain("/private/path");
+    click("Скачать 0.4.1");
+    await waitButton("Установить 0.4.1");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows space needed at the install step and keeps the verified package", async () => {
+    rpc.getUpdateStatus.mockResolvedValueOnce(release);
+    rpc.prepareUpdate.mockResolvedValueOnce({
+      success: false,
+      code: "UPDATE_STORAGE",
+      storage_area: "managed",
+      needed_mib: 23,
+      free_mib: 0,
+    });
+    open({ managed: true });
+    fireEvent.click(await waitButton(install));
+    const warning = (await screen.findByRole("alert")).textContent;
+    expect(warning).toContain("system partition /var");
+    expect(warning).toContain("Requires 23 MiB, 0 MiB free.");
+    expect(button(install).disabled).toBe(false);
+    expect(rpc.downloadUpdate).not.toHaveBeenCalled();
   });
 
   it("observes a shared installation across an outage and reports a rollback", async () => {
@@ -246,6 +291,33 @@ describe("GitHub updates through the shared service", () => {
 });
 
 describe("GitHub update workflow in Gaming Mode", () => {
+  it.each([
+    ["decky_cache", 10, 5, "Decky download cache", true],
+    ["decky_plugin", 10, "5", "install the Decky plugin", false],
+    [undefined, undefined, 5, "space for the update", false],
+    ["/private/path", 10, 12, "space for the update", false],
+  ])(
+    "identifies standalone storage without leaking %s",
+    async (area, needed, free, expected, numbers) => {
+      rpc.downloadUpdate.mockResolvedValueOnce({
+        success: false,
+        code: "UPDATE_STORAGE",
+        storage_area: area,
+        message: "/private/path",
+        needed_mib: needed,
+        free_mib: free,
+      });
+      open();
+      check();
+      fireEvent.click(await waitButton(download));
+      const warning = (await screen.findByRole("alert")).textContent;
+      expect(warning).toContain(expected);
+      expect(warning).not.toContain("/var");
+      expect(warning).not.toContain("/private/path");
+      expect(warning?.includes("MiB")).toBe(numbers);
+    },
+  );
+
   it("reads only local status on entry and checks GitHub on demand", async () => {
     rpc.getUpdateStatus.mockResolvedValueOnce({ ...ok, updated_from: "0.3.1" });
     rpc.checkUpdate.mockResolvedValueOnce(ok);

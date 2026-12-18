@@ -36,7 +36,14 @@ const translations = {
       "Could not reach GitHub. Check your connection and try again.",
     updateInvalid: "Could not verify this release. Installation stopped.",
     updateChanged: "The release changed. Check for updates again.",
-    updateStorage: "Could not save the update. Check available storage.",
+    updateStorage: "Not enough space for the update.",
+    updateSystemSpace:
+      "Low space on system partition /var. Games use separate storage.",
+    updateCacheSpace: "Not enough space in the Decky download cache.",
+    updatePluginSpace: "Not enough space to install the Decky plugin.",
+    updatePermissions:
+      "Cannot write to the update folder. Check folder permissions.",
+    updateIO: "Could not read or write the update. Try again.",
     updateSignature:
       "Could not verify the update signature. Installation stopped. Check for updates again later.",
     updateInstallFailed:
@@ -193,8 +200,14 @@ const translations = {
     updateInvalid:
       "Не удалось проверить файлы обновления. Установка остановлена.",
     updateChanged: "Релиз изменился. Проверьте обновления ещё раз.",
-    updateStorage:
-      "Не удалось сохранить обновление. Проверьте свободное место на диске.",
+    updateStorage: "Недостаточно места для обновления.",
+    updateSystemSpace:
+      "Мало места в системном разделе /var. Игры хранятся отдельно.",
+    updateCacheSpace: "Мало места в кэше загрузок Decky.",
+    updatePluginSpace: "Мало места для установки плагина Decky.",
+    updatePermissions:
+      "Запись в папку обновлений недоступна. Проверьте права доступа.",
+    updateIO: "Ошибка чтения или записи обновления. Повторите попытку.",
     updateSignature:
       "Не удалось проверить подпись обновления. Установка остановлена. Проверьте обновления позже.",
     updateInstallFailed:
@@ -337,6 +350,8 @@ const stableErrorKeys: Record<string, TranslationKey> = {
   UPDATE_INSTALL_FAILED: "updateInstallFailed",
   UPDATE_CHANGED: "updateChanged",
   UPDATE_STORAGE: "updateStorage",
+  UPDATE_PERMISSIONS: "updatePermissions",
+  UPDATE_IO: "updateIO",
   UPDATE_VPN_ACTIVE: "updateVPN",
   UPDATE_BUSY: "updateBusy",
   UPDATE_RATE_LIMIT: "updateLimit",

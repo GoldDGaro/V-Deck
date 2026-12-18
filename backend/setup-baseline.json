@@ -1,0 +1,13 @@
+{
+  "version": "0.5.0-alpha.5",
+  "sha256": {
+    "bin/amneziawg-go": "82047f339ffa5269361df9ac3b86015cba925112367cb57277091490dba6dfa3",
+    "bin/awg": "3ff472d58270c938a95693e56a93961ae145ae4d2242d5adca900956707ca92d",
+    "bin/openvpn": "b8deac04bd47817a2227674f1768b0cff4d4a658eef9195b43c756639cccbd26",
+    "bin/wg": "b6ee639f351efab943b77fd29b511c0823bd37d4a5aa9bdc27a239d884c2d348",
+    "bin/wireguard-go": "0fbe1b8f2a145b928a070b067e3c34ade18bcf85ce1b745a1536fe5ad4404cb3",
+    "bin/xray": "8255dd939c34cf966cc91517b6324dd3c8d0bcf49ffac8beca049a38c46845ed",
+    "assets/launch/prism.zip": "b2fb204471065f93bb9e53055d00535d2435ab6fccb88acb8970daf8e884af11",
+    "assets/launch/eclipse.zip": "1bb2e9d5b98142fd8249da5941ffd56e3eef2c224776fe6965808da638de7635"
+  }
+}

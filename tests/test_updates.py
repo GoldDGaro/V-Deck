@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
 import logging
+import os
 import stat
 import tempfile
 import unittest
@@ -251,12 +253,25 @@ class GitHubUpdateTests(unittest.IsolatedAsyncioTestCase):
         self.stage.symlink_to(self.root, target_is_directory=True)
         with self.assertRaises(VDeckError) as error:
             await self.prepare(installer())
-        self.assertEqual(error.exception.code, "UPDATE_STORAGE")
+        self.assertEqual(error.exception.code, "UPDATE_PERMISSIONS")
+        self.assertEqual(error.exception.response()["storage_area"], "decky_cache")
         self.assertEqual(self.opener.open.call_count, 1)
         self.assertEqual(list(self.root.iterdir()), [self.runtime])
 
+    async def test_unsafe_cache_owner_or_mode_rejected_before_payload_request(self):
+        self.stage.mkdir(mode=0o700)
+        with patch.object(os, "geteuid", return_value=os.geteuid() + 1), self.assertRaises(VDeckError) as error:
+            await self.prepare(installer())
+        self.assertEqual(error.exception.code, "UPDATE_PERMISSIONS")
+        self.stage.chmod(0o750)
+        with self.assertRaises(VDeckError) as error:
+            await self.prepare(installer())
+        self.assertEqual(error.exception.code, "UPDATE_PERMISSIONS")
+        self.assertEqual(self.opener.open.call_count, 2)
+        self.assertEqual(list(self.stage.iterdir()), [])
+
     async def test_insufficient_space_before_download_and_before_extraction(self):
-        for free in ([0], [2**30, 0]):
+        for free, area in (([0], "decky_cache"), ([2**30, 4 * updates.MIB - 1], "decky_plugin")):
             with (
                 self.subTest(free=free),
                 patch("vdeck.updates.shutil.disk_usage", side_effect=[Mock(free=size) for size in free]),
@@ -264,4 +279,51 @@ class GitHubUpdateTests(unittest.IsolatedAsyncioTestCase):
             ):
                 await self.prepare(installer())
             self.assertEqual(error.exception.code, "UPDATE_STORAGE")
+            reply = error.exception.response()
+            self.assertEqual(reply["storage_area"], area)
+            self.assertEqual(reply["needed_mib"], 17)
+            self.assertEqual(reply["free_mib"], free[-1] // updates.MIB)
             self.assertEqual(list(self.stage.iterdir()), [])
+
+    async def test_space_threshold_is_byte_exact_and_rounding_is_only_for_display(self):
+        required = updates.MIB + updates.RESERVE
+        with patch("vdeck.updates.shutil.disk_usage", return_value=Mock(free=required)):
+            updates._require_space(self.runtime, updates.MIB, "managed")
+            with self.assertRaises(VDeckError) as error:
+                updates._require_space(self.runtime, updates.MIB + 1, "managed")
+        reply = error.exception.response()
+        self.assertEqual((reply["needed_mib"], reply["free_mib"]), (18, 17))
+
+    async def test_quota_permission_and_other_io_failures_are_distinct_and_private(self):
+        for number, code in (
+            (errno.ENOSPC, "UPDATE_STORAGE"),
+            (errno.EDQUOT, "UPDATE_STORAGE"),
+            (errno.EPERM, "UPDATE_PERMISSIONS"),
+            (errno.EACCES, "UPDATE_PERMISSIONS"),
+            (errno.EROFS, "UPDATE_PERMISSIONS"),
+            (errno.EIO, "UPDATE_IO"),
+        ):
+            with (
+                self.subTest(number=number),
+                patch("vdeck.updates.os.fsync", side_effect=OSError(number, "private detail", str(self.root))),
+                self.assertRaises(VDeckError) as error,
+            ):
+                await self.prepare(installer())
+            reply = error.exception.response()
+            self.assertEqual(reply["code"], code)
+            self.assertEqual(reply["storage_area"], "decky_cache")
+            self.assertNotIn("needed_mib", reply)
+            self.assertNotIn("free_mib", reply)
+            self.assertNotIn(str(self.root), json.dumps(reply))
+            self.assertNotIn("private detail", json.dumps(reply))
+            self.assertEqual(list(self.stage.iterdir()), [])
+
+    async def test_plugin_probe_failure_does_not_blame_the_download_directory(self):
+        with (
+            patch("vdeck.updates.shutil.disk_usage", side_effect=[Mock(free=2**30), OSError(errno.EIO, "probe")]),
+            self.assertRaises(VDeckError) as error,
+        ):
+            await self.prepare(installer())
+        self.assertEqual(error.exception.code, "UPDATE_IO")
+        self.assertEqual(error.exception.response()["storage_area"], "decky_plugin")
+        self.assertEqual(list(self.stage.iterdir()), [])

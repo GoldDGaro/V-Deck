@@ -45,6 +45,7 @@ PROJECT_REQUIRED = {
     "V-Deck-source/V-Deck/backend/Dockerfile",
     "V-Deck-source/V-Deck/backend/NATIVE_BUILD.md",
     "V-Deck-source/V-Deck/backend/versions.json",
+    "V-Deck-source/V-Deck/backend/setup-baseline.json",
     "V-Deck-source/V-Deck/backend/amneziawg-go-version.patch",
     "V-Deck-source/V-Deck/backend/amneziawg-tools-bundled-uapi.patch",
     "V-Deck-source/V-Deck/backend/wireguard-tools-bundled-uapi.patch",

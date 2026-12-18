@@ -123,6 +123,9 @@ export interface RpcResponse {
 export type SnapshotResponse = RpcResponse & Snapshot;
 
 export interface UpdateResponse extends RpcResponse {
+  storage_area?: "managed" | "decky_cache" | "decky_plugin";
+  needed_mib?: number;
+  free_mib?: number;
   version?: string;
   prerelease?: boolean;
   sha256?: string;

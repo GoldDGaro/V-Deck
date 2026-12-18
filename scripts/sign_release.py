@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sign the two GitHub installers only after comparing them with a trusted local build."""
+"""Sign the GitHub installers only after comparing them with a trusted local build."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def main() -> None:
     if key.is_relative_to(PROJECT) or not key.is_file() or key.stat().st_mode & 0o077:
         raise ValueError("Keep the private key outside the repository with mode 0600")
     version = json.loads((PROJECT / "package.json").read_text())["version"]
-    files = [f"V-Deck-v{version}{suffix}" for suffix in ("-Setup.run", ".zip")]
+    files = [f"V-Deck-v{version}{suffix}" for suffix in ("-Setup.run", "-Full-Setup.run", ".zip")]
     with tempfile.TemporaryDirectory() as tmp:
         for name in files:
             payload = Path(tmp) / name

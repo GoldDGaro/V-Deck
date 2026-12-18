@@ -23,7 +23,7 @@ import { hasInstaller, requestInstall } from "./decky-installer";
 import { rpcErrorMessage, t, type Language } from "./i18n";
 import { cardStyle, PanelAlert } from "./panel-ui";
 import type { Snapshot, SnapshotResponse, UpdateResponse } from "./types";
-import { updateText } from "./update-text";
+import { storageMessage, updateText } from "./update-text";
 import type { RunOperation } from "./use-panel-state";
 
 // Older Decky API versions do not provide a QAM visibility hook.
@@ -278,8 +278,10 @@ export function UpdatesPage({
     refresh,
   ]);
 
-  function message(code?: string) {
+  function message(code?: string, details?: UpdateResponse) {
     switch (code) {
+      case "UPDATE_STORAGE":
+        return storageMessage(language, managed, details);
       case "UPDATE_NETWORK":
         return text.network;
       case "UPDATE_SESSION_CHANGED":
@@ -300,7 +302,7 @@ export function UpdatesPage({
       const result = await checkUpdate();
       if (!result.success) {
         setState(result.code === "UPDATE_BUSY" ? { step: "idle" } : state);
-        return setError(message(result.code));
+        return setError(message(result.code, result));
       }
       if (!result.version) return setState({ step: "current" });
       const next = readRelease(result, prereleases);
@@ -336,7 +338,7 @@ export function UpdatesPage({
       if (!result.success) {
         if (result.code === "UPDATE_CANCELLED")
           return setState({ step: "cancelled", release: target });
-        setError(message(result.code));
+        setError(message(result.code, result));
         return setState(
           result.code === "UPDATE_CHANGED" || result.code === "UPDATE_BUSY"
             ? { step: "idle" }
@@ -437,7 +439,7 @@ export function UpdatesPage({
             "CORE_UNAVAILABLE",
           ].includes(code)
         ) {
-          return retry(message(code));
+          return retry(message(code, result));
         }
         setState({ step: "idle" });
         return setError(message(code));

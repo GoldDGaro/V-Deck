@@ -56,6 +56,13 @@ requires confirming the current session. A session change invalidates the reques
 
 ### Shared installation
 
+From alpha.7, signed in-app updates can reference unchanged native tools and launch assets already in the
+root-owned application tree. Only fixed paths are eligible. The installer holds the setup lock, checks the
+source directory chain, file ownership, permissions, regular type, link count and SHA-256, then links the
+verified inode into the staged tree. It never changes that inode in place. Missing or inconsistent files
+stop the update before the service is stopped. Use the complete `-Full-Setup.run` for repair. The compact
+package does not support first-time installation. Running `--check` only checks the package itself.
+
 The service accepts version and digest identifiers for its own release selection. Local clients cannot supply
 a command, an installer path or a download URL. The desktop UID remains a trust boundary for update requests.
 A temporary systemd service revalidates the signed installer and runs it outside the VPN service so the latter
