@@ -97,8 +97,8 @@ func TestFallbackReplaysIdenticalEncryptedBodyBeforeWrite(t *testing.T) {
 	}
 }
 
-func TestConfigIsNotReplayedAfterRequestWrite(t *testing.T) {
-	for _, operation := range []string{"config", "account_info"} {
+func TestMutationsAreNotReplayedAfterRequestWrite(t *testing.T) {
+	for _, operation := range []string{"config", "revoke_config", "account_info"} {
 		t.Run(operation, func(t *testing.T) {
 			calls, discoveries := 0, 0
 			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -111,8 +111,8 @@ func TestConfigIsNotReplayedAfterRequestWrite(t *testing.T) {
 				discoveries++
 				return []string{"https://mirror.example/"}, nil
 			})
-			if operation == "config" && (calls != 1 || discoveries != 0) {
-				t.Fatal("config reissued")
+			if operation != "account_info" && (calls != 1 || discoveries != 0) {
+				t.Fatal("mutation reissued")
 			}
 			if operation == "account_info" && calls != 2 {
 				t.Fatal("read-only retry missing")
@@ -121,6 +121,31 @@ func TestConfigIsNotReplayedAfterRequestWrite(t *testing.T) {
 				t.Fatal("wrong response stage")
 			}
 		})
+	}
+}
+
+func TestRevokeStopsAtFirstPossibleWrite(t *testing.T) {
+	calls := 0
+	peer, conn := net.Pipe()
+	defer peer.Close()
+	defer conn.Close()
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		defer req.Body.Close()
+		trace := httptrace.ContextClientTrace(req.Context())
+		if calls == 1 {
+			trace.TLSHandshakeStart()
+		} else {
+			// Connection reset during a write, before WroteHeaders.
+			trace.GotConn(httptrace.GotConnInfo{Conn: conn})
+		}
+		return nil, timeoutError{}
+	})}
+	out := exchangeWithFallback(syntheticRevoke(), client, gateway, gatewayKey, func(context.Context) ([]string, []attempt) {
+		return []string{"https://first.example/", "https://second.example/"}, nil
+	})
+	if out.Code != "PREMIUM_REQUEST_UNCERTAIN" || calls != 2 || len(out.Attempts) != 2 || out.Attempts[1].Host != "first.example" || out.Data != nil || out.PrivateKey != "" {
+		t.Fatal("ambiguous revoke result must not be retried")
 	}
 }
 
@@ -177,8 +202,8 @@ type failedBody struct{}
 func (failedBody) Read([]byte) (int, error) { return 0, timeoutError{} }
 func (failedBody) Close() error             { return nil }
 
-func TestUncertainConfigAndBodyTimeoutCodes(t *testing.T) {
-	for _, operation := range []string{"account_info", "config"} {
+func TestUncertainMutationAndBodyTimeoutCodes(t *testing.T) {
+	for _, operation := range []string{"account_info", "config", "revoke_config"} {
 		for _, bodyTimeout := range []bool{false, true} {
 			calls := 0
 			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -190,14 +215,18 @@ func TestUncertainConfigAndBodyTimeoutCodes(t *testing.T) {
 				}
 				return nil, timeoutError{}
 			})}
-			output := exchangeWithFallback(request{operation, map[string]any{"service_protocol": "awg"}}, client, gateway, gatewayKey, func(context.Context) ([]string, []attempt) {
-				if operation == "config" {
-					t.Fatal("must not discover/replay issued config")
+			input := request{operation, map[string]any{"service_protocol": "awg"}}
+			if operation == "revoke_config" {
+				input = syntheticRevoke()
+			}
+			output := exchangeWithFallback(input, client, gateway, gatewayKey, func(context.Context) ([]string, []attempt) {
+				if operation != "account_info" {
+					t.Fatal("must not discover/replay a mutation")
 				}
 				return nil, nil
 			})
 			want := "PREMIUM_RESPONSE_TIMEOUT"
-			if operation == "config" {
+			if operation != "account_info" {
 				want = "PREMIUM_REQUEST_UNCERTAIN"
 			}
 			if output.Code != want || calls != 1 || len(output.Attempts) != 1 || output.Attempts[0].Code != "PREMIUM_RESPONSE_TIMEOUT" || output.PrivateKey != "" || output.Data != nil {

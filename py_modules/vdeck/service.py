@@ -75,6 +75,7 @@ class VDeckService:
         )
         self.manager = VPNManager(self.store, self.registry, self.firewall, self.errors)
         self.premium = PremiumManager(self.store, self.binaries)
+        self._premium_lock = asyncio.Lock()
         self.manager.premium = self.premium
         self.diagnostics = DiagnosticsManager(
             self.store, self.registry, self.runner, self.inspector, self.firewall, self.binaries, self.errors
@@ -320,6 +321,14 @@ class VDeckService:
 
         return await self._rpc(operation)
 
+    async def _premium_rpc(self, operation: Callable[[], Awaitable[dict[str, Any]]]) -> dict[str, Any]:
+        # One account action across the library and Decky. A slow device list must
+        # never block an emergency VPN disconnect or automatic network recovery.
+        if self._premium_lock.locked():
+            return VDeckError("OPERATION_IN_PROGRESS", "Another Premium action is in progress").response()
+        async with self._premium_lock:
+            return await self._rpc(operation)
+
     async def premium_favorite(self, subscription_id: str, country: str, enabled: bool) -> dict[str, Any]:
         async def operation() -> dict[str, Any]:
             async with self.manager.lock:
@@ -343,7 +352,7 @@ class VDeckService:
                 self.premium.forget(subscription_id)
                 return ok()
 
-        return await self._rpc(operation)
+        return await self._premium_rpc(operation)
 
     async def premium_subscriptions(self) -> dict[str, Any]:
         async def operation() -> dict[str, Any]:
@@ -353,18 +362,16 @@ class VDeckService:
 
     async def premium_import(self, path: str, realpath: str = "") -> dict[str, Any]:
         async def operation() -> dict[str, Any]:
-            async with self.manager.lock:
-                source = self._accessible_import_path(realpath, path)
-                return ok(subscription=await self.premium.import_subscription(source))
+            source = self._accessible_import_path(realpath, path)
+            return ok(subscription=await self.premium.import_subscription(source))
 
-        return await self._rpc(operation)
+        return await self._premium_rpc(operation)
 
     async def premium_locations(self, subscription_id: str) -> dict[str, Any]:
         async def operation() -> dict[str, Any]:
-            async with self.manager.lock:
-                return ok(subscription=await self.premium.locations(subscription_id))
+            return ok(subscription=await self.premium.locations(subscription_id))
 
-        return await self._rpc(operation)
+        return await self._premium_rpc(operation)
 
     async def premium_select(self, subscription_id: str, country: str) -> dict[str, Any]:
         async def operation() -> dict[str, Any]:
@@ -377,7 +384,19 @@ class VDeckService:
                 metadata = await self.premium.select(subscription_id, country)
                 return ok(connection=metadata.to_dict())
 
-        return await self._rpc(operation)
+        return await self._premium_rpc(operation)
+
+    async def premium_devices(self, subscription_id: str) -> dict[str, Any]:
+        async def operation() -> dict[str, Any]:
+            return ok(**await self.premium.devices(subscription_id))
+
+        return await self._premium_rpc(operation)
+
+    async def premium_revoke_device(self, subscription_id: str, token: str) -> dict[str, Any]:
+        async def operation() -> dict[str, Any]:
+            return ok(**await self.premium.revoke_device(subscription_id, token))
+
+        return await self._premium_rpc(operation)
 
     async def rename_connection(self, connection_id: str, display_name: str) -> dict[str, Any]:
         async def operation() -> dict[str, Any]:
@@ -518,6 +537,8 @@ class VDeckService:
     ) -> dict[str, Any]:
         async def operation() -> dict[str, Any]:
             self._require_no_install()
+            if self._premium_lock.locked():
+                raise VDeckError("UPDATE_BUSY", "Finish the Premium request before updating")
             updater = self.updater
             if updater.lock.locked():
                 raise VDeckError("UPDATE_BUSY", "An update operation is running")

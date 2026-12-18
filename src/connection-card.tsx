@@ -235,7 +235,7 @@ export function ConnectionCard({
               style={actionStyle}
               onClick={() => onManage("premium")}
             >
-              {ru ? "Страна Premium" : "Premium location"}
+              {ru ? "Подписка Premium" : "Premium subscription"}
             </DialogButton>
           )}
           <DialogButton

@@ -280,13 +280,21 @@ func discoverMirrors(client *http.Client, input request, bases []string) discove
 	}
 }
 
+func mutating(operation string) bool {
+	return operation == "config" || operation == "revoke_config"
+}
+
+func possiblySent(a attempt) bool {
+	// After GotConn the payload could be on the wire even if a write hook
+	// was never observed (e.g. a connection reset during the write).
+	return a.Written || (a.Stage != "DNS" && a.Stage != "TCP" && a.Stage != "TLS")
+}
+
 func sendGateway(client *http.Client, req *http.Request, find discovery) (*http.Response, error, []attempt) {
 	response, err, a := tracedDo(client, req, "direct")
 	attempts := []attempt{a}
-	// A config POST may issue a key. Never blindly replay after bytes were
-	// written: timeout does not imply the server did not process the request.
-	issuing := strings.HasSuffix(req.URL.Path, "/config")
-	if err == nil || find == nil || (issuing && a.Written) || req.Context().Err() != nil {
+	operation := req.URL.Path[strings.LastIndex(req.URL.Path, "/")+1:]
+	if err == nil || find == nil || (mutating(operation) && possiblySent(a)) || req.Context().Err() != nil {
 		return response, err, attempts
 	}
 	mirrors, events := find(req.Context())
@@ -299,7 +307,6 @@ func sendGateway(client *http.Client, req *http.Request, find discovery) (*http.
 		if !ok {
 			continue
 		}
-		operation := req.URL.Path[strings.LastIndex(req.URL.Path, "/")+1:]
 		target, parseErr := url.Parse(validated + "v1/" + operation)
 		if parseErr != nil {
 			continue
@@ -316,7 +323,7 @@ func sendGateway(client *http.Client, req *http.Request, find discovery) (*http.
 		}
 		response, err, a = tracedDo(client, retry, "mirror")
 		attempts = append(attempts, a)
-		if err == nil || (issuing && a.Written) {
+		if err == nil || (mutating(operation) && possiblySent(a)) {
 			return response, err, attempts
 		}
 	}

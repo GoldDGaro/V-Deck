@@ -17,10 +17,18 @@ and root. Any process with that UID can request VPN operations. The service acce
 bounded imports by value and keeps the user's home inaccessible in the systemd unit. Setup manages the Steam shortcut
 as the desktop user. It skips Steam database edits when Steam is running or no unique account is selected.
 
-Install alpha.5 from a trusted source. The initial Setup package or standalone ZIP supplies the public key for
+Install V-Deck from a trusted source. The initial Setup package or standalone ZIP supplies the public key for
 subsequent updates. Check the release digest before opening a downloaded installer. A checksum from the same
 download location and the internal file list can detect damage but cannot independently authenticate a publisher.
 Manual installation bypasses the running updater's signature checks.
+
+Premium account refresh is on demand. The service stores the subscription summary alongside the local key.
+Other devices' full identifiers, configuration data and the provider's raw account response stay out of
+the UI, logs and persistent account cache. A device selection is scoped to a subscription, expires after
+five minutes and is checked against a fresh account response. The current installation and ambiguous
+labels cannot be revoked. After an uncertain result, refresh the list. A retained key can reclaim a slot.
+Confirmation in the clients prevents accidental actions. Processes running as the authorized desktop
+user can also call the service directly, including listing devices and requesting removal.
 
 Network cleanup is ownership-scoped.
 

@@ -18,6 +18,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -86,8 +88,44 @@ func exchange(input request, client *http.Client, endpoint, publicPEM string) re
 	return exchangeWithFallback(input, client, endpoint, publicPEM, nil)
 }
 
+var installationID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var serverCode = regexp.MustCompile(`^[a-zA-Z0-9_-]{2,32}$`)
+
+// The parent resolves a confirmation against a fresh account_info response.
+// Never let an incomplete target request implicitly select the local client.
+func validRevoke(payload map[string]any) bool {
+	if len(payload) != 9 {
+		return false
+	}
+	for _, k := range []string{"os_version", "app_version", "cli_name", "app_language", "service_type", "user_country_code"} {
+		v, ok := payload[k].(string)
+		if !ok || strings.TrimSpace(v) == "" || len(v) > 128 {
+			return false
+		}
+	}
+	id, _ := payload["installation_uuid"].(string)
+	country, _ := payload["server_country_code"].(string)
+	auth, _ := payload["auth_data"].(map[string]any)
+	apiKey, _ := auth["api_key"].(string)
+	return installationID.MatchString(id) && id != "00000000-0000-0000-0000-000000000000" &&
+		serverCode.MatchString(country) && len(auth) == 1 && len(apiKey) >= 8 && len(apiKey) <= 4096
+}
+
+func validRequest(input request) bool {
+	if input.Payload == nil {
+		return false
+	}
+	switch input.Operation {
+	case "services", "account_info", "config":
+		return true
+	case "revoke_config":
+		return validRevoke(input.Payload)
+	}
+	return false
+}
+
 func exchangeWithFallback(input request, client *http.Client, endpoint, publicPEM string, find discovery) (output result) {
-	if input.Payload == nil || (input.Operation != "services" && input.Operation != "account_info" && input.Operation != "config") {
+	if !validRequest(input) {
 		return result{Code: "PREMIUM_REQUEST_INVALID"}
 	}
 	key, iv, salt := make([]byte, 32), make([]byte, 32), make([]byte, 8)
@@ -139,7 +177,7 @@ func exchangeWithFallback(input request, client *http.Client, endpoint, publicPE
 		return result{Code: "PREMIUM_REQUEST_INVALID"}
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "V-Deck/0.1.0")
+	req.Header.Set("User-Agent", "V-Deck/0.2.0")
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	req = req.WithContext(ctx)
@@ -151,7 +189,7 @@ func exchangeWithFallback(input request, client *http.Client, endpoint, publicPE
 			if a.Route == "catalogue" {
 				continue
 			}
-			if input.Operation == "config" && a.Written {
+			if mutating(input.Operation) && possiblySent(a) {
 				return result{Code: "PREMIUM_REQUEST_UNCERTAIN"}
 			}
 			return result{Code: a.Code}
@@ -163,28 +201,95 @@ func exchangeWithFallback(input request, client *http.Client, endpoint, publicPE
 	if err != nil {
 		code := classify(err, "RESPONSE_BODY")
 		attempts[len(attempts)-1].Code = code
-		if input.Operation == "config" {
+		if mutating(input.Operation) {
 			code = "PREMIUM_REQUEST_UNCERTAIN"
 		}
 		return result{Code: code, Status: response.StatusCode}
 	}
 	if len(data) > maxBytes {
 		attempts[len(attempts)-1].Code = "PREMIUM_RESPONSE_INVALID"
-		return result{Code: "PREMIUM_RESPONSE_INVALID", Status: response.StatusCode}
+		return malformedResponse(input.Operation, response.StatusCode)
 	}
-	if response.StatusCode != http.StatusOK {
-		codes := map[int]string{401: "PREMIUM_AUTH_FAILED", 403: "PREMIUM_AUTH_FAILED", 402: "PREMIUM_SUBSCRIPTION_EXPIRED", 409: "PREMIUM_API_CONFLICT", 429: "PREMIUM_RATE_LIMITED", 451: "PREMIUM_REGION_RESTRICTED", 501: "PREMIUM_CLIENT_UPDATE_REQUIRED"}
-		code := codes[response.StatusCode]
-		if code == "" {
-			code = "PREMIUM_API_FAILED"
-		}
-		return result{Code: code, Status: response.StatusCode}
+	if response.StatusCode != http.StatusOK || (input.Operation == "revoke_config" && len(data) == 0) {
+		return statusResult(input.Operation, response.StatusCode, "")
 	}
 	plain, err := decrypt(data, key, iv)
-	if err != nil || !json.Valid(plain) {
-		return result{Code: "PREMIUM_RESPONSE_INVALID", Status: response.StatusCode}
+	if err != nil {
+		return malformedResponse(input.Operation, response.StatusCode)
 	}
-	return result{Code: "OK", Status: response.StatusCode, Data: plain, PrivateKey: private}
+	return gatewayResult(input.Operation, plain, private)
+}
+
+func malformedResponse(operation string, status int) result {
+	if mutating(operation) {
+		return result{Code: "PREMIUM_REQUEST_UNCERTAIN", Status: status}
+	}
+	return result{Code: "PREMIUM_RESPONSE_INVALID", Status: status}
+}
+
+// Amnezia can return a gateway error *inside* an encrypted HTTP 200.
+// Never release a generated private key or arbitrary error message on failure.
+func gatewayResult(operation string, plain []byte, private string) result {
+	var body struct {
+		Status       *int            `json:"http_status"`
+		Message      string          `json:"message"`
+		CaptchaID    json.RawMessage `json:"captcha_id"`
+		CaptchaImage json.RawMessage `json:"captcha_image"`
+	}
+	status := http.StatusOK
+	body.Status = &status
+	if operation == "services" && bytes.HasPrefix(bytes.TrimSpace(plain), []byte("[")) && json.Valid(plain) {
+		return result{Code: "OK", Status: http.StatusOK, Data: plain}
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(plain), []byte("{")) || json.Unmarshal(plain, &body) != nil ||
+		body.Status == nil || status < 100 || status > 599 {
+		return malformedResponse(operation, http.StatusOK)
+	}
+	if status == 402 {
+		message := strings.ToLower(body.Message)
+		if body.CaptchaID != nil || body.CaptchaImage != nil || strings.Contains(message, "captcha") || strings.Contains(message, "rate_limit_exceeded") {
+			return result{Code: "PREMIUM_API_FAILED", Status: status}
+		}
+	}
+	if status != http.StatusOK || operation == "revoke_config" {
+		return statusResult(operation, status, strings.TrimSpace(body.Message))
+	}
+	return result{Code: "OK", Status: status, Data: plain, PrivateKey: private}
+}
+
+func statusResult(operation string, status int, message string) result {
+	// A missing configuration is already unlinked. The caller checks the
+	// refreshed device list before reporting that a slot is available.
+	if operation == "revoke_config" && (status == 200 || status == 204 || status == 404) {
+		return result{Code: "OK", Status: status, Data: json.RawMessage("{}")}
+	}
+	code := "PREMIUM_API_FAILED"
+	switch status {
+	case 401, 403:
+		code = "PREMIUM_AUTH_FAILED"
+	case 402:
+		code = "PREMIUM_SUBSCRIPTION_EXPIRED"
+	case 409:
+		code = "PREMIUM_API_CONFLICT"
+		if operation == "config" && !strings.Contains(strings.ToLower(message), "trial subscription already used") {
+			code = "PREMIUM_DEVICE_LIMIT"
+		}
+	case 422:
+		if message == "Failed to retrieve subscription information. Is it activated?" {
+			code = "PREMIUM_SUBSCRIPTION_EXPIRED"
+		}
+	case 429:
+		code = "PREMIUM_RATE_LIMITED"
+	case 451:
+		code = "PREMIUM_REGION_RESTRICTED"
+	case 501:
+		code = "PREMIUM_CLIENT_UPDATE_REQUIRED"
+	default:
+		if mutating(operation) && (status == 408 || status >= 500) {
+			code = "PREMIUM_REQUEST_UNCERTAIN"
+		}
+	}
+	return result{Code: code, Status: status}
 }
 
 func main() {

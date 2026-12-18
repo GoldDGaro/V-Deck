@@ -309,6 +309,9 @@ class Window:
             if direction:
                 action = "up" if direction > 0 else "down"
         elif kind == CLICK and event[16] == 1:
+            if app.page == "unlink" and event[18] > 1:
+                # A double tap on the device must not also confirm its removal.
+                return False
             x, y = struct.unpack_from("=ii", event, 20)
             for left, top, width, height, command, index in self.canvas.targets:
                 if left <= x < left + width and top <= y < top + height:
@@ -317,7 +320,11 @@ class Window:
                     action = command
                     break
         if action:
+            previous_page = app.page
             app.input(action)
+            if app.page != previous_page:
+                # Batched SDL events may still hit the old rows before redraw.
+                self.canvas.targets.clear()
         return bool(action)
 
 

@@ -52,8 +52,8 @@
   },
   "components": {
     "premium-api": {
-      "version": "0.1.0",
-      "binary_sha256": "436324c8b9177bd3a02a81708f2c53fc5a36762716c2fcade8246fd9d395d886",
+      "version": "0.2.0",
+      "binary_sha256": "31ce48a5befef5abd5c93eb963f054c891913e0d3c5a93699e398fbd5a36428c",
       "origin": "V-Deck backend/premium, Go 1.25.14, CGO_ENABLED=0 linux/amd64"
     },
     "xray": {

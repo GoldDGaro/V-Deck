@@ -13,11 +13,26 @@ go vet ./...
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags='-s -w' -o ../../bin/premium-api .
 ```
 
-The ordinary test suite uses synthetic inputs and mocked transports; it does not
-use real subscriptions or contact the provider. Production credentials are never
-test fixtures. Do not disable TLS verification or print request/response payloads.
+The test suite uses synthetic inputs, mocked transports and a loopback TLS server.
+It needs no subscription or provider connection. Keep production credentials out
+of fixtures. Keep TLS verification enabled and avoid logging payloads.
 
-Compatibility reference: the publicly available
+## Premium account operations in helper 0.2.0
+
+The Python caller reads subscription and device data through
+[`account_info`](https://github.com/amnezia-vpn/amnezia-client/blob/c71e65d9cd04cbfcd58de4f3df22d63808996c63/client/core/controllers/api/subscriptionController.cpp#L765-L789).
+After confirmation it can send one
+[`revoke_config`](https://github.com/amnezia-vpn/amnezia-client/blob/c71e65d9cd04cbfcd58de4f3df22d63808996c63/client/core/controllers/api/subscriptionController.cpp#L516-L549)
+for a specific installation UUID and server country. Empty success responses
+and 404 require a fresh device list before the caller can confirm removal.
+
+The helper checks the encrypted
+[`http_status`](https://github.com/amnezia-vpn/amnezia-client/blob/c71e65d9cd04cbfcd58de4f3df22d63808996c63/client/core/utils/api/apiUtils.cpp#L117-L181)
+as well as the transport status. For `config` and `revoke_config`, fallback is
+limited to connection failures before a request could reach the gateway. If
+the outcome is uncertain, refresh account information before any new action.
+
+The original wire-format reference is the public
 [Amnezia client source](https://github.com/amnezia-vpn/amnezia-client/tree/7d4f3e0f5090b74903609179653d1f669d2ad08a).
 No client source is copied or linked into this helper. V-Deck is not an official
 Amnezia application and does not claim a guaranteed third-party API contract.

@@ -41,6 +41,8 @@ MUTATIONS = {
     "premium_favorite",
     "premium_forget",
     "premium_locations",
+    "premium_devices",
+    "premium_revoke_device",
     "update_settings",
     "set_update_prereleases",
     "disconnect",
@@ -115,6 +117,8 @@ _METHODS: dict[str, tuple[int, tuple[Validator, ...]]] = {
     "premium_import": (1, (_suffix,)),
     "premium_select": (2, (_subscription, _country)),
     "premium_locations": (1, (_subscription,)),
+    "premium_devices": (1, (_subscription,)),
+    "premium_revoke_device": (2, (_subscription, _subscription)),  # opaque single-use token
     "premium_favorite": (3, (_subscription, _country, _boolean)),
     "premium_forget": (1, (_subscription,)),
     "update_settings": (4, (_boolean, _boolean, _text, _boolean, _notifications)),
@@ -253,7 +257,9 @@ class CoreClient:
                 await _send(writer, request)
                 for part in parts:
                     await _send(writer, part)
-                result = await _bounded(_receive(reader), 135 if method == "download_update" else CALL_TIMEOUT)
+                # Unlink makes at most three bounded calls (read, revoke, readback).
+                timeout = {"download_update": 135, "premium_revoke_device": 175}.get(method, CALL_TIMEOUT)
+                result = await _bounded(_receive(reader), timeout)
             finally:
                 writer.close()
             if result.get("success"):

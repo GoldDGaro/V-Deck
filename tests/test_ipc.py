@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, patch
 
 import test_runtime_pipeline as pipeline
 from vdeck import ipc
+from vdeck.atomic import atomic_write_json
 from vdeck.ipc import CoreClient, CoreServer
 
 
@@ -59,6 +60,61 @@ class LocalClients(unittest.IsolatedAsyncioTestCase):
         finally:
             writer.close()
             await writer.wait_closed()
+
+    async def test_library_and_decky_share_premium_account_and_one_shot_device_selection(self):
+        sub = "a" * 32
+        owner = "11111111-1111-1111-1111-111111111111"
+        target = "22222222-2222-2222-2222-222222222222"
+        atomic_write_json(
+            self.service.premium._path(sub),
+            {
+                "id": sub,
+                "installation_uuid": owner,
+                "api_key": "synthetic-test-api-key",
+                "locations": [],
+            },
+        )
+        record = {
+            "installation_uuid": target,
+            "os_version": "Android 15",
+            "source_type": "gateway_account",
+            "server_country_code": "de",
+        }
+
+        def state(devices):
+            return {
+                "data": {
+                    "active_device_count": len(devices),
+                    "max_device_count": 1,
+                    "issued_configs": devices,
+                    "subscription_end_date": "2099-04-02T00:00:00Z",
+                }
+            }
+
+        full = state([record])
+        with patch.object(self.service.premium, "_request", new_callable=AsyncMock) as gateway:
+            gateway.side_effect = [full, full, full, {"data": {}}, state([])]
+            for forged in [target, "de", "../" + sub]:
+                self.assertEqual(
+                    (await self.deck.call("premium_revoke_device", sub, forged))["code"], "CORE_INVALID_REQUEST"
+                )
+            gateway.assert_not_called()
+            listing = await self.app.call("premium_devices", sub)
+            self.assertEqual(listing["subscription"]["active_device_count"], 1)
+            self.assertNotIn(target, json.dumps(listing))
+            self.assertNotIn("synthetic-test-api-key", json.dumps(listing))
+            other = await self.deck.call("premium_devices", sub)
+            result = await self.deck.call("premium_revoke_device", sub, listing["devices"][0]["token"])
+            self.assertTrue(result["success"], result)
+            self.assertEqual(result["devices"], [])
+            replay = await self.app.call("premium_revoke_device", sub, other["devices"][0]["token"])
+            self.assertEqual(replay["code"], "PREMIUM_DEVICE_CHANGED")
+            self.assertEqual(
+                (await self.app.call("premium_subscriptions"))["subscriptions"][0]["active_device_count"], 0
+            )
+            self.assertEqual(
+                [m.args[0] for m in gateway.call_args_list], ["account_info"] * 3 + ["revoke_config", "account_info"]
+            )
 
     async def test_library_and_decky_share_one_network_session(self):
         profile = await self.profile()

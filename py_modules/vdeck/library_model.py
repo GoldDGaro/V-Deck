@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,20 @@ Data = dict[str, Any]
 PROTOCOLS = {"wireguard": "WireGuard", "amneziawg": "AmneziaWG", "openvpn": "OpenVPN", "xray": "Xray"}
 FORMATS = {".conf", ".ovpn", ".vpn", ".json", ".txt", ".vless"}
 TRANSITIONS = {"CONNECTING", "DISCONNECTING"}
+PREMIUM_PAGES = {"account", "locations", "country", "devices", "unlink"}
+
+
+def premium_date(value: Any, *, with_time: bool = False) -> str:
+    """Date-only values are calendar days. Show timestamps in the user's time zone."""
+    if not isinstance(value, str) or not value:
+        return "—"
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if len(value) == 10:
+            return stamp.strftime("%d.%m.%Y")
+        return stamp.astimezone().strftime("%d.%m.%Y %H:%M" if with_time else "%d.%m.%Y")
+    except (ValueError, OverflowError, OSError):
+        return "—"
 
 
 @dataclass(frozen=True)
@@ -87,6 +102,8 @@ class Library:
         self.subscriptions: dict[str, Data] = {}
         self.subscription: Data = {}
         self.country: Data = {}
+        self.devices: list[Data] | None = None
+        self.unlink_target: Data | None = None
         self.diagnostics: Data = {}
         self.diagnostic_id = ""
         self.unavailable = False
@@ -136,6 +153,23 @@ class Library:
             }.get(code, t("Ошибка обновления. Повторите позже.", "Update failed. Try again later."))
         if code == "PREMIUM_DISCONNECT_REQUIRED":
             return t("Сначала отключите VPN.", "Disconnect the VPN first.")
+        if code == "PREMIUM_DEVICE_LIMIT":
+            return t(
+                "Достигнут лимит. Откройте «Активные устройства» и освободите место.",
+                "Device limit reached. Open Active devices to free a slot.",
+            )
+        if code in {"PREMIUM_DEVICE_CHANGED", "PREMIUM_DEVICE_PROTECTED"}:
+            return t("Устройство недоступно. Обновите список.", "Device unavailable. Refresh the list.")
+        if code == "PREMIUM_DEVICES_UNAVAILABLE":
+            return t("Список устройств недоступен. Повторите позже.", "Device list unavailable. Try again later.")
+        if code == "PREMIUM_SUBSCRIPTION_INVALID":
+            return t("Выберите файл с ключом подписки Premium.", "Choose a Premium subscription key file.")
+        if code == "PREMIUM_NO_AWG_LOCATIONS":
+            return t("Нет доступных стран для AmneziaWG.", "No AmneziaWG locations available.")
+        if code == "PREMIUM_REQUEST_UNCERTAIN":
+            return t("Не удалось подтвердить результат. Обновите данные.", "Result unknown. Refresh your account.")
+        if code == "PREMIUM_SUBSCRIPTION_EXPIRED":
+            return t("Срок подписки Premium истёк.", "Your Premium subscription has expired.")
         if code.startswith("PREMIUM_"):
             return t("Проверьте подписку Premium и доступ к сети.", "Check your Premium subscription and network.")
         if code in {"CREDENTIALS_REQUIRED", "PASSPHRASE_REQUIRED", "PASSPHRASE_INVALID", "OPENVPN_AUTH_FAILED"}:
@@ -153,6 +187,12 @@ class Library:
     def go(self, page: str, focus: str = "") -> None:
         if self.page == "home" and page != "home":
             self.home_focus = self.selected.key
+        if page != "unlink":
+            self.unlink_target = None
+        if page not in {"devices", "unlink"}:
+            self.devices = None
+        if page not in {"country", "devices", "unlink"}:
+            self.country = {}
         self.message("")
         self.page = page
         self.select(focus or (self.home_focus if page == "home" else ""))
@@ -223,7 +263,9 @@ class Library:
             return [
                 *rows,
                 Row("add", t("Добавить VPN", "Add VPN"), t("Файл или ключ Premium", "File or Premium key"), "+"),
-                Row("premium", t("Страны Premium", "Premium locations"), "Amnezia Premium", "›"),
+                Row(
+                    "premium", "Amnezia Premium", t("Страны, подписка и устройства", "Locations, plan and devices"), "›"
+                ),
                 Row("settings", t("Настройки", "Settings"), "V-Deck", "›"),
             ]
         if self.page == "settings":
@@ -289,21 +331,8 @@ class Library:
                 *result,
                 Row("save", t("Сохранить профиль", "Save profile"), self.validation.get("display_name", "")),
             ]
-        if self.page == "premium":
-            return [
-                Row("sub:" + sub["id"], f"Amnezia Premium {i}", (sub.get("country") or "").upper(), "›")
-                for i, sub in enumerate(self.subscriptions.values(), 1)
-            ] + [Row("add", t("Добавить VPN", "Add VPN"), t("Выберите файл .vpn", "Choose a .vpn file"), "+")]
-        if self.page == "locations":
-            return [
-                Row("region:" + loc["code"], loc["name"] or loc["code"], loc["code"].upper(), "›")
-                for loc in self.subscription.get("locations", [])
-            ] + [Row("load", t("Обновить список стран", "Refresh locations"))]
-        if self.page == "country":
-            return [
-                Row("back", t("Отмена", "Cancel")),
-                Row("choose", t("Получить конфигурацию", "Get configuration"), self.country["name"]),
-            ]
+        if self.page == "premium" or self.page in PREMIUM_PAGES:
+            return self._premium_rows()
         if self.page == "switch":
             name = self.profiles.get(self.switch_to, {}).get("display_name", "")
             return [
@@ -339,6 +368,215 @@ class Library:
                 ],
             ]
         raise ValueError(self.page)
+
+    def _premium_rows(self) -> list[Row]:
+        t = self.tr
+        if self.page == "premium":
+            return [
+                Row("sub:" + sub["id"], f"Amnezia Premium {i}", (sub.get("country") or "").upper(), "›")
+                for i, sub in enumerate(self.subscriptions.values(), 1)
+            ] + [Row("add", t("Добавить VPN", "Add VPN"), t("Выберите файл .vpn", "Choose a .vpn file"), "+")]
+        devices = Row(
+            "devices",
+            t("Активные устройства", "Active devices"),
+            t("Открыть список и освободить место", "View devices and free a slot"),
+            "›",
+        )
+        locations = self.subscription.get("locations") or []
+        if self.page == "account":
+            region = (self.subscription.get("country") or "").upper()
+            count = len(locations)
+            status = (
+                t(f"Доступно стран — {count}", f"Available locations — {count}")
+                if count
+                else t("Нет доступных стран для AmneziaWG", "No AmneziaWG locations available")
+            )
+            return [
+                Row("locations", t("Выбрать страну", "Choose country"), status, region or "›"),
+                devices,
+                Row(
+                    "load", t("Обновить данные", "Refresh account"), t("Подписка и список стран", "Plan and locations")
+                ),
+                Row(
+                    "add",
+                    t("Добавить подписку", "Add subscription"),
+                    t("Выберите файл .vpn", "Choose a .vpn file"),
+                    "+",
+                ),
+            ]
+        if self.page == "locations":
+            return [
+                Row(
+                    "region:" + loc["code"],
+                    loc["name"] or loc["code"],
+                    loc["code"].upper(),
+                    t("Выбрано", "Selected") if loc["code"] == self.subscription.get("country") else "›",
+                )
+                for loc in locations
+            ] + [Row("load", t("Обновить список стран", "Refresh locations"))]
+        if self.page == "country":
+            return [
+                Row("back", t("Отмена", "Cancel")),
+                Row(
+                    "choose",
+                    t("Получить конфигурацию", "Get configuration"),
+                    self.country["name"] or self.country["code"],
+                ),
+                devices,
+            ]
+        if self.page == "devices":
+            rows = [Row("refresh_devices", t("Обновить список", "Refresh devices"), "Amnezia Premium")]
+            if self.devices == []:
+                rows.append(Row("back", t("Активных устройств нет", "No active devices"), t("Вернуться", "Go back")))
+            for i, device in enumerate(self.devices or []):
+                value = "›" if self._can_unlink(device) else t("Защищено", "Protected")
+                if device.get("current"):
+                    value = t("Этот Deck", "This Deck")
+                rows.append(
+                    Row(
+                        f"device:{i}",
+                        self.device_title(device),
+                        self.device_details(device),
+                        value,
+                    )
+                )
+            return rows
+        if self.page == "unlink" and self.unlink_target:
+            return [
+                Row("back", t("Отмена", "Cancel"), t("Оставить устройство", "Keep this device")),
+                Row("unlink", t("Отвязать устройство", "Unlink device"), self.device_title(self.unlink_target)),
+            ]
+        raise ValueError(self.page)
+
+    def device_title(self, device: Data) -> str:
+        return device.get("os_version") or self.tr("Устройство", "Device")
+
+    @staticmethod
+    def device_details(device: Data) -> str:
+        return "   ·   ".join(
+            filter(
+                None,
+                [
+                    device.get("label"),
+                    (device.get("country") or "").upper(),
+                    premium_date(device.get("last_downloaded"), with_time=True),
+                ],
+            )
+        )
+
+    @staticmethod
+    def _can_unlink(device: Data) -> bool:
+        return (
+            device.get("current") is False
+            and device.get("can_revoke") is True
+            and isinstance(device.get("token"), str)
+            and bool(re.fullmatch("[a-f0-9]{32}", device["token"]))
+        )
+
+    def _activate_premium(self, key: str) -> None:
+        if key.startswith("sub:"):
+            self.subscription = self.subscriptions[key[4:]]
+            self.go("account")
+        elif key == "locations":
+            self.go("locations", "region:" + (self.subscription.get("country") or ""))
+        elif key == "load":
+            self.request("premium_locations", self.subscription["id"])
+        elif key.startswith("region:"):
+            self.country = self.subscription["locations"][self.index]
+            self.go("country")
+        elif key == "choose":
+            self.request("premium_select", self.subscription["id"], self.country["code"])
+        elif key in {"devices", "refresh_devices"}:
+            self.devices = None
+            self.go("devices")
+            self.request("premium_devices", self.subscription["id"])
+        elif key.startswith("device:") and self.devices:
+            device = self.devices[self.index - 1]
+            if not self._can_unlink(device):
+                self.message(self.tr("Это устройство защищено от отвязки.", "This device cannot be unlinked."))
+                return
+            self.unlink_target = device.copy()
+            self.go("unlink")
+        elif key == "unlink" and self.unlink_target:
+            # Consume the explicit selection before dispatch, even if the RPC fails.
+            device = self.unlink_target
+            valid = self._can_unlink(device) and device in (self.devices or [])
+            self.devices = None
+            self.go("devices")
+            if valid:
+                self.request("premium_revoke_device", self.subscription["id"], device["token"])
+            else:
+                self.message(self.reason("PREMIUM_DEVICE_CHANGED"), warning=True)
+
+    def _apply_premium(self, request: Request, reply: Data) -> None:
+        method, t = request.method, self.tr
+        if method in {"premium_locations", "premium_devices", "premium_revoke_device", "premium_select"} and (
+            not request.args or request.args[0] != self.subscription.get("id")
+        ):
+            return
+        if not reply.get("success"):
+            code = reply.get("code", "")
+            if method in {"premium_locations", "premium_devices", "premium_revoke_device"} or (
+                method == "premium_select"
+                and code in {"PREMIUM_DEVICE_LIMIT", "PREMIUM_REQUEST_UNCERTAIN", "PREMIUM_SUBSCRIPTION_EXPIRED"}
+            ):
+                self.subscription["account_stale"] = True
+                if code == "PREMIUM_SUBSCRIPTION_EXPIRED" and self.subscription.get("subscription_status") != "expired":
+                    self.subscription.update(subscription_status="expired", subscription_end_date=None)
+            if method in {"premium_devices", "premium_revoke_device"}:
+                self.devices = None
+                self.go("devices")
+            if method == "premium_revoke_device" and code in {"PREMIUM_REQUEST_UNCERTAIN", "CORE_UNAVAILABLE"}:
+                self.message(
+                    t(
+                        "Результат отвязки неизвестен. Обновите список перед повторной попыткой.",
+                        "Unlink result unknown. Refresh the device list before trying again.",
+                    ),
+                    warning=True,
+                )
+                return
+            if method == "premium_select" and code == "PREMIUM_DEVICE_LIMIT":
+                self.select("devices")
+            self.message(self.reason(code), warning=True)
+            return
+        if method == "premium_select":
+            self.after_refresh = "profile:" + reply["connection"]["id"]
+            self.go("home", self.after_refresh)
+            return
+        if method == "premium_subscriptions":
+            self.subscriptions = {s["id"]: s for s in reply["subscriptions"]}
+            if len(self.subscriptions) == 1:
+                self.subscription = next(iter(self.subscriptions.values()))
+                self.go("account")
+            else:
+                self.go("premium")
+            return
+        sub = reply.get("subscription")
+        if (
+            not isinstance(sub, dict)
+            or not sub.get("id")
+            or (method != "premium_import" and sub.get("id") != self.subscription.get("id"))
+        ):
+            self.message(self.reason("PREMIUM_RESPONSE_INVALID"), warning=True)
+            return
+        self.subscription = self.subscriptions[sub["id"]] = sub
+        if method == "premium_import":
+            self.go("account")
+        elif method == "premium_locations":
+            self.go(self.page, "load" if self.page == "account" else "")
+            self.message(t("Данные обновлены.", "Account refreshed."))
+        elif method in {"premium_devices", "premium_revoke_device"}:
+            devices = reply.get("devices")
+            self.devices = devices if isinstance(devices, list) else None
+            if self.devices is None:
+                self.message(self.reason("PREMIUM_DEVICES_UNAVAILABLE"), warning=True)
+            elif method == "premium_revoke_device":
+                if self.country:
+                    if self.country["code"] in {loc["code"] for loc in sub.get("locations") or []}:
+                        self.go("country")
+                    else:
+                        self.go("locations")
+                self.message(t("Устройство отвязано.", "Device unlinked."))
 
     def _update_rows(self) -> list[Row]:
         t = self.tr
@@ -431,6 +669,10 @@ class Library:
         return None
 
     def discard_confirmation(self) -> None:
+        if self.page in {"unlink", "devices"} and not self.busy:
+            self.go("devices")
+            self.devices = None
+            self.message(self.tr("Обновите список устройств.", "Refresh the device list."))
         if self.update_step == "confirm":
             self.update_step = "ready"
             self.confirmed_session = None
@@ -543,20 +785,17 @@ class Library:
             if self.page == "updates" and self.update_step != "reopen":
                 self._apply_update(request, reply)
             return
+        if method.startswith("premium_"):
+            self._apply_premium(request, reply)
+            return
         if method == "validate_import" and (reply.get("success") or reply.get("code") == "PREMIUM_IMPORT_REQUIRED"):
             self.validation = reply
             self.go("import")
         elif not reply.get("success"):
             self.message(self.reason(reply.get("code", "")), warning=True)
-        elif method in {"import_connection", "premium_select"}:
+        elif method == "import_connection":
             self.after_refresh = "profile:" + reply["connection"]["id"]
             self.go("home", self.after_refresh)
-        elif method in {"premium_import", "premium_locations"}:
-            self.subscription = reply["subscription"]
-            self.go("locations")
-        elif method == "premium_subscriptions":
-            self.subscriptions = {s["id"]: s for s in reply["subscriptions"]}
-            self.go("premium")
         elif method == "get_diagnostics":
             self.diagnostics = reply["diagnostics"]
             self.go("diagnostics")
@@ -656,8 +895,21 @@ class Library:
             self.draft = self.editing = ""
         elif self.page == "files" and self.folder != Path.home():
             self._browse(self.folder.parent, self.folder)
+        elif self.page == "account":
+            if len(self.subscriptions) > 1:
+                self.go("premium", "sub:" + self.subscription["id"])
+            else:
+                self.go("home")
+        elif self.page == "locations":
+            self.go("account", "locations")
         elif self.page == "country":
             self.go("locations", "region:" + self.country["code"])
+        elif self.page == "devices":
+            self.go("country" if self.country else "account", "devices")
+        elif self.page == "unlink":
+            devices = self.devices or []
+            focus = f"device:{devices.index(self.unlink_target)}" if self.unlink_target in devices else ""
+            self.go("devices", focus)
         elif self.page == "kill":
             self.go("settings", "kill_switch")
         elif self.page == "import":
@@ -814,16 +1066,8 @@ class Library:
             )
         elif key == "authorize":
             self.request("premium_import", self.path)
-        elif key.startswith("sub:"):
-            self.subscription = self.subscriptions[key[4:]]
-            self.go("locations")
-        elif key == "load":
-            self.request("premium_locations", self.subscription["id"])
-        elif key.startswith("region:"):
-            self.country = self.subscription["locations"][self.index]
-            self.go("country")
-        elif key == "choose":
-            self.request("premium_select", self.subscription["id"], self.country["code"])
+        elif self.page == "premium" or self.page in PREMIUM_PAGES:
+            self._activate_premium(key)
         elif key.startswith("inspect"):
             self.request("get_diagnostics", self.diagnostic_id)
 
@@ -839,8 +1083,6 @@ def poll_interval(visible: bool, model: Library) -> float:
 
 
 def age(stamp: str | None) -> int | None:
-    from datetime import datetime
-
     if not stamp:
         return None
     try:

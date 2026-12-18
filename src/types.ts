@@ -26,8 +26,25 @@ export interface Connection {
   premium_country?: string | null;
 }
 
+export interface PremiumDevice {
+  token: string;
+  os_version: string;
+  country: string;
+  last_downloaded: string | null;
+  label: string;
+  current: boolean;
+  can_revoke: boolean;
+}
+
 export interface PremiumSubscription {
   id: string;
+  subscription_status?: "active" | "expired" | "unknown";
+  subscription_end_date?: string | null;
+  active_device_count?: number | null;
+  max_device_count?: number | null;
+  account_checked_at?: string | null;
+  account_stale?: boolean;
+  // Lifetime of a VPN configuration, independent of the subscription.
   expires_at?: string | null;
   favorites?: string[] | null;
   latencies?: Record<string, { ms: number; at: string }> | null;
@@ -37,6 +54,7 @@ export interface PremiumSubscription {
 }
 
 export interface PremiumResponse extends RpcResponse {
+  devices?: PremiumDevice[];
   subscriptions?: PremiumSubscription[];
   subscription?: PremiumSubscription;
 }

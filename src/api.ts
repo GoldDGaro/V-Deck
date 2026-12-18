@@ -47,6 +47,13 @@ export const premiumImport = callable<
 export const premiumLocations = callable<[id: string], PremiumResponse>(
   "premium_locations",
 );
+export const premiumDevices = callable<[id: string], PremiumResponse>(
+  "premium_devices",
+);
+export const premiumRevokeDevice = callable<
+  [id: string, token: string],
+  PremiumResponse
+>("premium_revoke_device");
 export const premiumSelect = callable<
   [id: string, country: string],
   PremiumResponse

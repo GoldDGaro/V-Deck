@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .library_model import PROTOCOLS, Library, age
+from .library_model import PREMIUM_PAGES, PROTOCOLS, Library, age, premium_date
 
 WIDTH, HEIGHT = 1280, 800
 LEFT, LIST_WIDTH, TOP, STEP, VISIBLE = 56, 592, 158, 101, 5
@@ -162,6 +162,9 @@ class Canvas:
             + (str(app.folder.relative_to(Path.home())) if app.folder != Path.home() else ""),
             "import": t("Новый профиль", "New profile"),
             "premium": t("Подписки Premium", "Premium subscriptions"),
+            "account": t("Управление подпиской", "Manage subscription"),
+            "devices": t("Активные устройства", "Active devices"),
+            "unlink": t("Подтвердите отвязку", "Confirm unlink"),
             "locations": t("Выберите страну", "Choose a country"),
             "country": t("Подтвердите страну", "Confirm location"),
             "diagnostics": t("Диагностика", "Diagnostics"),
@@ -180,6 +183,8 @@ class Canvas:
             if active:
                 self.box(LEFT + 8, y + 14, 5, STEP - 38, 0x138A70 if focus else GREEN, 2)
             name_color = DARK if focus else WHITE
+            if row.key == "unlink":
+                name_color = 0xA22430 if focus else RED
             desc_color = 0x385676 if focus else MUTED
             self.label(
                 LEFT + 26,
@@ -209,7 +214,89 @@ class Canvas:
                     limit=158,
                 )
 
+    def _subscription(self, app: Library) -> None:
+        t, sub = app.tr, app.subscription
+        self.box(678, TOP, 546, 495, 0x152B42, 14)
+        self.box(678, TOP, 546, 84, CYAN, 14, 0.055)
+        self.dot(731, 200, 20, CYAN, 0.15)
+        self.line([(721, 194), (731, 208), (741, 194)], CYAN, 4)
+        self.dot(721, 194, 2, WHITE)
+        self.dot(741, 194, 2, WHITE)
+        self.label(769, 210, "Amnezia Premium", 29, bold=True)
+        if app.page == "unlink" and app.unlink_target:
+            device = app.unlink_target
+            self.label(710, 294, app.device_title(device), 26, bold=True, limit=480)
+            self.label(710, 334, app.device_details(device), 21, MUTED, limit=480)
+            self.box(710, 363, 482, 1, LINE)
+            self.label(710, 415, t("Отвязать устройство?", "Unlink this device?"), 27, RED, bold=True)
+            for i, line in enumerate(
+                (
+                    t("На нём может прерваться связь с VPN.", "Its VPN connection may stop."),
+                    t("Если на устройстве остался ключ,", "If the device still has the key,"),
+                    t("оно сможет занять место снова.", "it can use a slot again."),
+                )
+            ):
+                self.label(710, 458 + 34 * i, line, 21, limit=482)
+            self.box(710, 569, 482, 1, LINE)
+            self.label(710, 617, t("Подписка сохранится.", "Your subscription will stay in place."), 21, MUTED)
+            return
+
+        checked = premium_date(sub.get("account_checked_at"), with_time=True)
+        stale = sub.get("account_stale") or checked == "—"
+        status, color = {
+            "active": (t("Активна", "Active"), GREEN),
+            "expired": (t("Истекла", "Expired"), RED),
+        }.get(sub.get("subscription_status") or "", (t("Нет данных", "Unknown"), MUTED))
+        used, total = sub.get("active_device_count"), sub.get("max_device_count")
+        if type(used) is not int:
+            used = -1
+        if type(total) is not int:
+            total = 0
+        counts = used >= 0 and total > 0
+        full = counts and used >= total
+        amount_text = "—"
+        if used >= 0 or total > 0:
+            left = str(used) if used >= 0 else "—"
+            right = str(total) if total > 0 else "—"
+            amount_text = t(f"{left} из {right}", f"{left} of {right}")
+        lines = [
+            (t("Статус подписки", "Subscription status"), status, MUTED if stale else color),
+            (t("Действительна до", "Valid until"), premium_date(sub.get("subscription_end_date")), WHITE),
+            (t("Занято мест", "Device slots used"), amount_text, AMBER if full else CYAN),
+        ]
+        for i, (title, value, ink) in enumerate(lines):
+            y = 295 + i * 64
+            self.label(710, y, title, 21, MUTED, limit=292)
+            self.label(1192, y, value, 22, ink, align="right", bold=True, limit=181)
+            if i < 2:
+                self.box(710, y + 23, 482, 1, LINE)
+        if counts:
+            self.box(710, 445, 482, 8, LINE, 4)
+            if used:
+                self.box(710, 445, max(8, min(482, 482 * used // total)), 8, AMBER if full else CYAN, 4)
+            if total <= 20:
+                for i in range(1, total):
+                    self.box(708 + 482 * i // total, 445, 5, 8, 0x152B42)
+        if app.devices is not None and used > len(app.devices):
+            hint = t("Проверьте файлы в кабинете Amnezia.", "Check files in your Amnezia dashboard.")
+        elif full:
+            hint = t("Все места заняты.", "All device slots are in use.")
+        else:
+            hint = t("Устройства без сети тоже занимают место.", "Offline devices can still use a slot.")
+        if stale:
+            hint = t("Обновите данные подписки.", "Refresh subscription data.")
+        self.label(710, 491, hint, 20, AMBER if full or stale else MUTED, limit=482)
+        self.box(710, 531, 482, 1, LINE)
+        self.label(710, 576, t("Проверено", "Last checked"), 21, MUTED)
+        self.label(1192, 576, checked, 20, align="right")
+        self.label(710, 622, t("Страна профиля", "Profile location"), 21, MUTED)
+        region = next((loc["name"] for loc in sub.get("locations") or [] if loc["code"] == sub.get("country")), None)
+        self.label(1192, 622, region or (sub.get("country") or "—").upper(), 20, bold=True, align="right", limit=216)
+
     def _status(self, app: Library) -> None:
+        if app.page in PREMIUM_PAGES:
+            self._subscription(app)
+            return
         t = app.tr
         state = app.state
         runtime = app.runtime
@@ -359,8 +446,20 @@ class Canvas:
                 "Choose a VPN configuration or Amnezia Premium key.",
             ),
             "country": t(
-                "Запросить у Amnezia новый профиль для выбранной страны?",
-                "Request a new profile for this location from Amnezia?",
+                "Новая конфигурация может занять место в подписке Amnezia.",
+                "Requesting a new configuration may use a slot in your Amnezia plan.",
+            ),
+            "account": t(
+                "Данные подписки обновляются по запросу.",
+                "Refresh your account to get the latest details.",
+            ),
+            "devices": t(
+                "Под названием — конец кода из «Поддержки» Amnezia, страна и дата обновления профиля.",
+                "The second line shows the end of the Amnezia support tag, country and last profile update.",
+            ),
+            "unlink": t(
+                "Проверьте устройство и его метку перед отвязкой.",
+                "Check the device and its support tag before unlinking.",
             ),
             "import": t("Подтвердите импорт выбранного файла.", "Confirm the import of the selected file."),
             "locations": t("Для смены страны отключите VPN.", "Disconnect before switching locations."),
@@ -381,6 +480,9 @@ class Canvas:
                 "check_update": t("Проверяем GitHub…", "Checking GitHub…"),
                 "prepare_update": t("Подготовка к установке…", "Preparing installation…"),
                 "cancel_update": t("Отменяем загрузку…", "Cancelling download…"),
+                "premium_locations": t("Обновляем данные Amnezia…", "Refreshing Amnezia account…"),
+                "premium_devices": t("Запрашиваем список устройств…", "Getting active devices…"),
+                "premium_revoke_device": t("Проверяем отвязку устройства…", "Checking device removal…"),
             }.get(app.busy.method, t("Выполняем запрос…", "Working…"))
         elif app.page == "updates":
             hint = self._update_hint(app)

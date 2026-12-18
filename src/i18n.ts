@@ -4,6 +4,12 @@ const translations = {
   en: {
     title: "V-Deck",
     addVpn: "Add VPN",
+    premiumLimit:
+      "All Premium slots are in use. Open Premium subscription → Active devices to free a slot.",
+    premiumExpired:
+      "Premium has expired. Renew your subscription, then refresh your account.",
+    premiumUncertain:
+      "No confirmation from Amnezia. Check Active devices before trying again. Automatic replay is disabled.",
     settings: "Settings",
     updates: "Updates",
     updateShared:
@@ -153,6 +159,12 @@ const translations = {
   ru: {
     title: "V-Deck",
     addVpn: "Добавить VPN",
+    premiumLimit:
+      "Все места Premium заняты. Чтобы освободить место, откройте «Подписка Premium» → «Активные устройства».",
+    premiumExpired:
+      "Срок подписки Premium истёк. Продлите подписку и обновите данные.",
+    premiumUncertain:
+      "Нет подтверждения от Amnezia. Проверьте список активных устройств. Запрос не повторится автоматически.",
     settings: "Настройки",
     updates: "Обновления",
     updateShared:
@@ -314,6 +326,9 @@ export function t(language: Language, key: TranslationKey): string {
 }
 
 const stableErrorKeys: Record<string, TranslationKey> = {
+  PREMIUM_DEVICE_LIMIT: "premiumLimit",
+  PREMIUM_SUBSCRIPTION_EXPIRED: "premiumExpired",
+  PREMIUM_REQUEST_UNCERTAIN: "premiumUncertain",
   CORE_UNAVAILABLE: "coreOffline",
   CORE_INCOMPATIBLE: "coreMismatch",
   UPDATE_NETWORK: "updateNetwork",
@@ -381,7 +396,12 @@ export function rpcErrorMessage(
 // regular VPN controls. Diagnostics still includes the codes for support.
 export function panelErrorMessage(language: Language, code: string): string {
   const detail = rpcErrorMessage(language, code);
-  if (code.startsWith("UPDATE_") || code === "CLEANUP_PENDING") return detail;
+  if (
+    code.startsWith("UPDATE_") ||
+    code === "CLEANUP_PENDING" ||
+    (code.startsWith("PREMIUM_") && stableErrorKeys[code])
+  )
+    return detail;
   const reason = stableErrorKeys[code];
   let action: TranslationKey = "retryDiagnostics";
   if (reason === "credentialsRequired" || reason === "authenticationFailed")

@@ -142,6 +142,12 @@ class Plugin:
     async def premium_locations(self, subscription_id: str) -> dict[str, Any]:
         return await self._call("premium_locations", subscription_id)
 
+    async def premium_devices(self, subscription_id: str) -> dict[str, Any]:
+        return await self._call("premium_devices", subscription_id)
+
+    async def premium_revoke_device(self, subscription_id: str, token: str) -> dict[str, Any]:
+        return await self._call("premium_revoke_device", subscription_id, token)
+
     async def premium_select(self, subscription_id: str, country: str) -> dict[str, Any]:
         return await self._call("premium_select", subscription_id, country)
 

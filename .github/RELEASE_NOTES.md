@@ -1,32 +1,29 @@
-## V-Deck 0.5.0-alpha.5 для Steam Deck
+## V-Deck 0.5.0-alpha.6 · Amnezia Premium
 
-**[Скачать установщик для SteamOS x86-64](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.5/V-Deck-v0.5.0-alpha.5-Setup.run)** · [Контрольные суммы](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.5/SHA256SUMS.txt) · [Как проверить на консоли](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.5/TESTING-0.5.0.md)
+**Обновление с alpha.5 прямо из игрового режима**
 
-### Переход с alpha.4 и более ранних версий
+1. В Decky откройте **V-Deck → Настройки → Обновления**. В приложении из библиотеки Steam нажмите **Y → Обновления**.
+2. Включите **Предварительные версии**, нажмите **Проверить обновления → Скачать → Установить**. V-Deck автоматически проверит SHA-256 и подпись пакета.
+3. При активном VPN завершите сетевую игру и подтвердите отключение. Дождитесь перезапуска службы и Decky. Снова откройте V-Deck и проверьте версию. При необходимости включите VPN заново.
 
-Для общей установки один раз запустите новый **Setup.run** в режиме рабочего стола. Сохраните копии конфигураций, отключите VPN, закройте V-Deck и полностью выйдите из Steam. Сверьте SHA-256. Откройте файл в Dolphin или выполните от обычного пользователя в Konsole
+При общей установке обновятся служба и все установленные интерфейсы. Профили, настройки и ярлыки Steam сохраняются. Отдельный ZIP обновляет только плагин через установщик Decky.
 
-```sh
-sh ~/Downloads/V-Deck-v0.5.0-alpha.5-Setup.run
-```
+### Что проверить на Steam Deck
 
-Понадобится пароль администратора. Если пользуетесь обоими интерфейсами, оставьте выбранными **приложение в библиотеке Steam и панель Decky Loader**. Профили общей службы сохраняются. ZIP предназначен только для отдельного плагина без общей службы.
+- В **Amnezia Premium** нажмите **Обновить данные**. Сверьте статус подписки, дату окончания и число занятых мест. Повторно импортировать сохранённый ключ не требуется.
+- В **Активных устройствах** видны система, последние шесть знаков кода поддержки, страна и дата выдачи конфигурации. В списке могут быть устройства вне сети. Отдельные файлы также могут занимать места.
+- Если лимит исчерпан, выберите устройство, VPN на котором можно прервать. Проверьте метку и подтвердите отвязку. Текущий Steam Deck защищён. Дождитесь проверки результата и повторите выбор страны. Если связь прервалась, сначала обновите список. Устройство с сохранённым ключом сможет занять место снова.
 
-### Следующие обновления из игрового режима
+Управление подпиской проверено на тестовых данных. Нужна проверка на Steam Deck с реальной подпиской. Не публикуйте ключи, конфигурации и полные журналы.
 
-- В приложении из библиотеки нажмите **Y → Обновления** или откройте **V-Deck → Настройки → Обновления** в Decky.
-- Для тестовых сборок включите **Предварительные версии**. Нажмите **Проверить обновления**. Если alpha.5 самая новая, скачивать пока нечего.
-- Когда выйдет следующая подписанная версия, нажмите **Скачать**, затем **Установить**. Подтвердите отключение активного VPN. Это прервёт туннель и может повлиять на сетевую игру.
-- Обновятся общая служба и все выбранные при установке интерфейсы. Дождитесь завершения. Decky может перезапуститься. Если приложение открыто, закройте и снова запустите его из библиотеки. Выходить из Steam не требуется.
+### Первая установка и переход с alpha.4 или более ранней общей установки
 
-Проверка запускается по запросу. Загрузку можно отменить. V-Deck проверяет SHA-256 и подпись файла. При ошибке запуска службы установщик пытается восстановить предыдущую версию. Не выключайте консоль во время установки. У отдельного ZIP заменой управляет Decky, автоматический откат для него не предусмотрен.
+Сохраните копии профилей, отключите VPN, закройте V-Deck и выйдите из Steam. В Desktop Mode скачайте [Setup.run для SteamOS x86-64](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.6/V-Deck-v0.5.0-alpha.6-Setup.run), сверьте [SHA-256](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.6/SHA256SUMS.txt) и запустите установщик. Если нужны оба интерфейса, оставьте оба выбранными. [Инструкция по проверке](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.6/TESTING-0.5.0.md).
 
 ## English
 
-**[Download Setup for SteamOS x86-64](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.5/V-Deck-v0.5.0-alpha.5-Setup.run)** · [Checksums](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.5/SHA256SUMS.txt) · [Installation guide](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.5/README.md#english)
+**From alpha.5**, open **V-Deck → Settings → Updates** in Decky or press **Y → Updates** in the Steam Library app. Enable pre-releases, check for updates, download and install. Finish online games before confirming disconnection. Reopen V-Deck after Decky restarts. One update covers the shared service and all installed interfaces. A standalone ZIP updates only the plugin.
 
-Shared installations on alpha.4 or earlier need one Desktop Mode upgrade. Back up configurations, disconnect the VPN, close V-Deck, exit Steam and verify the download. Run Setup as your desktop user and keep both interfaces selected if you use both. The plugin ZIP is only for standalone Decky installations.
+Open **Amnezia Premium → Refresh account** to see the subscription status, expiry, occupied slots and available countries. **Active devices** shows issued device profiles, including offline devices. Check the OS, support tag suffix, country and date before unlinking a device. Its VPN may disconnect. This Deck is protected. Refresh the list if the result is unclear. Keeping the key on a device lets it claim a slot again.
 
-For subsequent signed releases, use **Y → Updates** in the Steam Library app or **V-Deck → Settings → Updates** in Decky. Enable pre-releases to test preview builds. Check, download, then confirm installation and VPN disconnection. Both interfaces share one download and update the installed components together. Decky may restart. Reopen the Library app after updating. Stay in Gaming Mode and keep power connected until installation finishes.
-
-The updater verifies a detached signature and SHA-256 before installing. Shared Setup attempts rollback on service startup failure. Standalone ZIP installations use Decky's installer without automatic rollback. This preview needs testing on Steam Deck.
+This preview uses a third-party integration tested with synthetic data. Please keep credentials private. For a first install or a shared installation on alpha.4 or earlier, use [Setup for SteamOS x86-64](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.6/V-Deck-v0.5.0-alpha.6-Setup.run) in Desktop Mode. [Guide](https://github.com/GoldDGaro/V-Deck/blob/v0.5.0-alpha.6/README.md#english) · [Checksums](https://github.com/GoldDGaro/V-Deck/releases/download/v0.5.0-alpha.6/SHA256SUMS.txt).

@@ -9,7 +9,7 @@ from pathlib import Path
 from .errors import VDeckError
 
 VERSIONS = {
-    "premium-api": "0.1.0",
+    "premium-api": "0.2.0",
     "xray": "26.3.27",
     "amneziawg-go": "3.1.20261116",
     "awg": "3.1.20260812",
@@ -18,7 +18,7 @@ VERSIONS = {
     "openvpn": "2.7.6",
 }
 HASHES = {
-    "premium-api": "436324c8b9177bd3a02a81708f2c53fc5a36762716c2fcade8246fd9d395d886",
+    "premium-api": "31ce48a5befef5abd5c93eb963f054c891913e0d3c5a93699e398fbd5a36428c",
     "xray": "8255dd939c34cf966cc91517b6324dd3c8d0bcf49ffac8beca049a38c46845ed",
     "amneziawg-go": "82047f339ffa5269361df9ac3b86015cba925112367cb57277091490dba6dfa3",
     "awg": "3ff472d58270c938a95693e56a93961ae145ae4d2242d5adca900956707ca92d",

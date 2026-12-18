@@ -34,6 +34,8 @@ const mocks = vi.hoisted(() => ({
   checkExternalIp: vi.fn(),
   updateSettings: vi.fn(),
   premiumSubscriptions: vi.fn(),
+  premiumDevices: vi.fn(),
+  premiumRevokeDevice: vi.fn(),
   getUpdateStatus: vi.fn(),
   useQuickAccessVisible: vi.fn(),
   addEventListener: vi.fn(),
@@ -64,6 +66,8 @@ vi.mock("@decky/api", () => ({
       update_settings: mocks.updateSettings,
       get_update_status: mocks.getUpdateStatus,
       premium_subscriptions: mocks.premiumSubscriptions,
+      premium_devices: mocks.premiumDevices,
+      premium_revoke_device: mocks.premiumRevokeDevice,
     };
     return routes[method] ?? vi.fn();
   },
@@ -1270,6 +1274,63 @@ describe("Gaming Mode controls", () => {
     expect(button("Updates")).toBeTruthy();
     pressB("Back");
     expect(button("Settings")).toBeTruthy();
+  });
+
+  it("uses B to cancel unlink, return to the subscription and exit to the profile", async () => {
+    const subscription = {
+      id: "premium-demo",
+      country: "DE",
+      locations: [],
+      connection_id: connection.id,
+    };
+    mocks.getSnapshot.mockResolvedValue({
+      ...emptySnapshot,
+      connections: [{ ...connection, premium_id: subscription.id }],
+    });
+    mocks.premiumSubscriptions.mockResolvedValue({
+      success: true,
+      code: "OK",
+      subscriptions: [subscription],
+    });
+    mocks.premiumDevices.mockResolvedValue({
+      success: true,
+      code: "OK",
+      subscription,
+      devices: [
+        {
+          token: "1".repeat(32),
+          os_version: "Linux",
+          country: "DE",
+          label: "ABCDEF",
+          last_downloaded: null,
+          current: false,
+          can_revoke: true,
+        },
+      ],
+    });
+    render(<DeckyHost plugin={createPlugin()} visible />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Premium subscription" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Active devices" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Unlink · ABCDEF" }),
+    );
+    pressB("Cancel", true);
+    expect(button("Unlink device")).toBeTruthy();
+    pressB("Cancel");
+    expect(button("Refresh devices")).toBeTruthy();
+    pressB("Back");
+    expect(button("Refresh account")).toBeTruthy();
+    pressB("Back");
+    expect(button("Premium subscription")).toBeTruthy();
+    expect(mocks.premiumDevices).toHaveBeenCalledExactlyOnceWith(
+      subscription.id,
+    );
+    expect(mocks.premiumRevokeDevice).not.toHaveBeenCalled();
+    expect(mocks.deleteConnection).not.toHaveBeenCalled();
   });
 
   it("returns to the import chooser from Premium and from an uncommitted profile", async () => {
