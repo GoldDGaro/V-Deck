@@ -13,8 +13,8 @@ SOURCES = {
     "xray-core": "https://github.com/XTLS/Xray-core.git",
     "amneziawg-go": "https://github.com/amnezia-vpn/amneziawg-go.git",
     "amneziawg-tools": "https://github.com/amnezia-vpn/amneziawg-tools.git",
-    "wireguard-go": "https://git.zx2c4.com/wireguard-go",
-    "wireguard-tools": "https://git.zx2c4.com/wireguard-tools",
+    "wireguard-go": "https://github.com/WireGuard/wireguard-go.git",
+    "wireguard-tools": "https://github.com/WireGuard/wireguard-tools.git",
     "openvpn": "https://github.com/OpenVPN/openvpn.git",
     "wolfssl": "https://github.com/wolfSSL/wolfssl.git",
 }

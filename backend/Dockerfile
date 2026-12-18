@@ -38,8 +38,8 @@ ENV PATH=/usr/local/go/bin:${PATH} \
 WORKDIR /src
 RUN git clone --depth 1 --branch "${AWG_GO_TAG}" https://github.com/amnezia-vpn/amneziawg-go.git \
     && git clone --depth 1 --branch "${AWG_TOOLS_TAG}" https://github.com/amnezia-vpn/amneziawg-tools.git \
-    && git clone --depth 1 --branch "${WG_GO_TAG}" https://git.zx2c4.com/wireguard-go \
-    && git clone --depth 1 --branch "${WG_TOOLS_TAG}" https://git.zx2c4.com/wireguard-tools \
+    && git clone --depth 1 --branch "${WG_GO_TAG}" https://github.com/WireGuard/wireguard-go.git \
+    && git clone --depth 1 --branch "${WG_TOOLS_TAG}" https://github.com/WireGuard/wireguard-tools.git \
     && git clone --depth 1 --branch "${WOLFSSL_TAG}" https://github.com/wolfSSL/wolfssl.git \
     && git clone --depth 1 --branch "${OPENVPN_TAG}" https://github.com/OpenVPN/openvpn.git
 
